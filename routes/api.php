@@ -178,10 +178,10 @@ Route::prefix('subscriptions')->group(function () {
 // Stripe Webhook Route
 Route::post('/webhooks/stripe', StripeWebhookController::class)->name('handle-webhook');
 
-// Stripe onboarding return/refresh URLs — the mobile WebView intercepts these before
-// they load, but having real routes prevents 404s if the redirect lands in a browser.
-Route::get('/stripe/onboard/successful', fn () => response()->json(['status' => 'onboarding_complete']))->name('stripe-onboard-success');
-Route::get('/stripe/onboard/refresh',    fn () => response()->json(['status' => 'onboarding_refresh']))->name('stripe-onboard-refresh');
+// Where Stripe sends an author after its verification pages. Website authors go back to
+// their verify page; app authors are handed back to the app, which closes the browser.
+Route::get('/stripe/onboard/successful', fn (\Illuminate\Http\Request $r) => \App\Http\Controllers\User\UserController::stripeReturn($r, 'complete'))->name('stripe-onboard-success');
+Route::get('/stripe/onboard/refresh',    fn (\Illuminate\Http\Request $r) => \App\Http\Controllers\User\UserController::stripeReturn($r, 'refresh'))->name('stripe-onboard-refresh');
 
 Route::prefix('iap')->middleware(['auth:sanctum'])->group(function () {
     Route::post('appstore/verify-purchase',   [AppStorePurchaseController::class, 'verifyPurchase'])->name('verify-appstore-purchase');

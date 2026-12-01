@@ -1519,12 +1519,12 @@ class UserController extends Controller
         try {
             $stripe = new StripeClient(config('services.stripe.secret'));
 
-            // Create the Account Link.
-            // Note: The return and refresh URLs must be deep links that your mobile app can handle.
+            // After Stripe, app authors are handed back to the app; everyone else to the website.
+            $to = $request->query('return') === 'app' ? 'app' : 'web';
             $accountLink = $stripe->accountLinks->create([
                 'account' => $user->kyc_account_id,
-                'refresh_url' => "https://sbareads.surprises.ng/api/stripe/onboard/refresh",
-                'return_url' => "https://sbareads.surprises.ng/api/stripe/onboard/successful",
+                'refresh_url' => route('stripe-onboard-refresh', ['to' => $to]),
+                'return_url' => route('stripe-onboard-success', ['to' => $to]),
                 'type' => 'account_onboarding',
                 'collect' => 'eventually_due',
             ]);
@@ -1554,5 +1554,35 @@ class UserController extends Controller
                 'message' => config('app.debug') ? $e->getMessage() : 'Unable to start onboarding. Please try again or contact support.',
             ], 500);
         }
+    }
+
+    /**
+     * The page Stripe returns an author to. "complete" means they left Stripe's pages;
+     * "refresh" means the link expired and a new one is needed. Either way the author's
+     * status is checked fresh once they are back.
+     */
+    public static function stripeReturn(Request $request, string $status)
+    {
+        $website = rtrim((string) config('app.website_url'), '/') . '/author/verify?stripe=' . $status;
+        if ($request->query('to') !== 'app') {
+            return redirect()->away($website);
+        }
+
+        // The app opened Stripe in a secure browser that closes when it sees an sbareads:// link.
+        // If the page was opened some other way (say, the emailed link on a computer), the buttons still work.
+        $app = 'sbareads://stripe-return?status=' . $status;
+        $title = $status === 'complete' ? 'Thanks — you can go back to SBA Reads' : 'Let\'s get you a fresh link';
+        $body = $status === 'complete'
+            ? 'Return to the app to see your verification status.'
+            : 'That verification link expired. Return to the app and tap Continue Verification for a new one.';
+        $html = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            . '<title>SBA Reads</title><meta http-equiv="refresh" content="0;url=' . e($app) . '"></head>'
+            . '<body style="font-family:system-ui,sans-serif;background:#FFF9F2;color:#3B2E27;text-align:center;padding:48px 20px">'
+            . '<h1 style="font-size:22px">' . e($title) . '</h1><p style="color:#6b5d54">' . e($body) . '</p>'
+            . '<p><a href="' . e($app) . '" style="display:inline-block;background:#E8A020;color:#2c221c;font-weight:700;padding:12px 22px;border-radius:12px;text-decoration:none">Open the SBA Reads app</a></p>'
+            . '<p><a href="' . e($website) . '" style="color:#B4761A">Or continue on the website</a></p>'
+            . '<script>location.href=' . json_encode($app) . ';</script></body></html>';
+
+        return response($html)->header('Content-Type', 'text/html; charset=utf-8');
     }
 }
