@@ -237,4 +237,29 @@ class BookstoreTest extends TestCase
 
         $this->getJson('/api/admin/bookstore/orders')->assertOk()->assertJsonPath('data.orders.1.items.0.format', 'Paperback');
     }
+
+    #[Test]
+    public function uploaded_covers_go_on_the_books_whose_sheet_named_them(): void
+    {
+        $uploads = [];
+        $this->mock(\App\Services\Cloudinary\CloudinaryMediaUploadService::class)->shouldReceive('upload')
+            ->andReturnUsing(function ($file) use (&$uploads) {
+                $uploads[] = $file->getClientOriginalName();
+
+                return ['url' => 'https://res.cloudinary.com/x/' . $file->getClientOriginalName(), 'public_id' => 'c/' . count($uploads), 'id' => count($uploads)];
+            });
+        $drift = $this->stocked('Drift');
+        $drift->update(['cover_file' => 'Drift.jpeg']);
+        $this->stocked('No Cover Named');
+
+        Sanctum::actingAs($this->admin());
+        $this->post('/api/admin/bookstore/covers', ['covers' => [
+            UploadedFile::fake()->image('drift.JPEG'), UploadedFile::fake()->image('Unknown.jpg'),
+        ]], ['Accept' => 'application/json'])->assertOk()
+            ->assertJsonPath('data.matched', ['Drift'])->assertJsonPath('data.unmatched', ['Unknown.jpg']);
+
+        $this->assertSame(['drift.JPEG'], $uploads);
+        $this->assertSame('https://res.cloudinary.com/x/drift.JPEG', $drift->fresh()->cover_image['public_url']);
+        $this->getJson('/api/admin/bookstore/books?filter=no_cover')->assertJsonPath('data.total', 1)->assertJsonPath('data.books.0.title', 'No Cover Named');
+    }
 }
