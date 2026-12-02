@@ -161,6 +161,32 @@ class BookstoreTest extends TestCase
     }
 
     #[Test]
+    public function big_sheets_import_in_batches(): void
+    {
+        Sanctum::actingAs($this->admin());
+        $csv = "ref,title,author,format,price_ngn\n";
+        foreach (range(1, 5) as $n) {
+            $csv .= "b{$n},Book {$n},Writer,Paperback,5000\n";
+        }
+        $csv .= "b5,Book 5,Writer,Hardback,9000\n,,Nobody,Paperback,\n";
+        $send = fn (int $offset, bool $preview = false) => $this->post('/api/admin/bookstore/import', [
+            'file' => UploadedFile::fake()->createWithContent('s.csv', $csv), 'default_stock' => 2, 'offset' => $offset, 'limit' => 2, 'preview' => $preview ? '1' : '0',
+        ], ['Accept' => 'application/json'])->assertOk();
+
+        $send(0, true)->assertJsonPath('data.total_books', 5)->assertJsonPath('data.next_offset', 2)->assertJsonPath('data.books', 2);
+        $this->assertSame(0, Book::bookstore()->count());
+
+        $first = $send(0);
+        $first->assertJsonPath('data.next_offset', 2)->assertJsonCount(1, 'data.skipped')->assertJsonPath('message', 'Importing…');
+        $send(2)->assertJsonPath('data.next_offset', 4)->assertJsonCount(0, 'data.skipped');
+        $send(4)->assertJsonPath('data.next_offset', null)->assertJsonPath('data.books', 1)->assertJsonPath('data.editions', 2)->assertJsonPath('message', 'Import finished.');
+        $this->assertSame(5, Book::bookstore()->count());
+        $this->assertSame(6, BookstoreFormat::count());
+        $send(0)->assertJsonPath('data.updated_books', 2)->assertJsonPath('data.new_books', 0); // running again updates, never duplicates
+        $this->assertSame(5, Book::bookstore()->count());
+    }
+
+    #[Test]
     public function an_order_holds_copies_and_payment_turns_them_into_sales_without_paying_an_author(): void
     {
         $book = $this->stocked('Atomic Habits', 3);

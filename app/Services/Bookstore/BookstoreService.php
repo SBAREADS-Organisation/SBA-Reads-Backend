@@ -381,11 +381,14 @@ class BookstoreService
      * Re-importing updates titles, prices and descriptions; stock is changed only where the sheet gives a number,
      * and new editions without one start at $defaultStock. With $dryRun nothing is saved.
      *
+     * Large sheets are imported in batches ($offset/$limit count books, not rows) so each request stays short;
+     * the report says where the next batch starts (next_offset), or null when done.
+     *
      * @param array<int, array<string, string>> $rows
      */
-    public function import(array $rows, int $defaultStock, bool $dryRun): array
+    public function import(array $rows, int $defaultStock, bool $dryRun, int $offset = 0, ?int $limit = null): array
     {
-        $report = ['books' => 0, 'new_books' => 0, 'updated_books' => 0, 'editions' => 0, 'skipped' => [], 'need_cover' => []];
+        $report = ['books' => 0, 'new_books' => 0, 'updated_books' => 0, 'editions' => 0, 'skipped' => [], 'need_cover' => [], 'total_books' => 0, 'next_offset' => null];
         $groups = [];
         foreach ($rows as $i => $row) {
             $row = array_change_key_case(array_map(fn ($v) => is_string($v) ? trim($v) : $v, $row), CASE_LOWER);
@@ -397,6 +400,15 @@ class BookstoreService
             }
             $ref = ($row['ref'] ?? '') !== '' ? $row['ref'] : 'sheet-' . Str::slug($row['title'] . ' ' . ($row['author'] ?? ''));
             $groups[$ref][] = $row;
+        }
+
+        $report['total_books'] = count($groups);
+        if ($offset > 0) {
+            $report['skipped'] = []; // reported once, with the first batch
+        }
+        if ($limit !== null) {
+            $report['next_offset'] = $offset + $limit < count($groups) ? $offset + $limit : null;
+            $groups = array_slice($groups, $offset, $limit, true);
         }
 
         $run = function () use ($groups, $defaultStock, &$report) {

@@ -127,6 +127,8 @@ class AdminBookstoreController extends Controller
             'file' => 'required|file|max:10240',
             'default_stock' => 'nullable|integer|min:0|max:10000',
             'preview' => 'nullable|boolean',
+            'offset' => 'nullable|integer|min:0',
+            'limit' => 'nullable|integer|min:1|max:200',
         ], ['file.required' => 'Choose the bookstore CSV file.']);
         if ($v->fails()) {
             return $this->error($v->errors()->first(), 422, $v->errors());
@@ -141,9 +143,20 @@ class AdminBookstoreController extends Controller
             return $this->error('The sheet needs these columns: ' . implode(', ', $missing) . '.', 422);
         }
 
-        $report = $this->bookstore->import($rows, $request->integer('default_stock', 0), $request->boolean('preview'));
+        // The admin page sends big sheets in batches (offset/limit); allow extra time in case a batch is slow.
+        @set_time_limit(180);
+        $report = $this->bookstore->import(
+            $rows,
+            $request->integer('default_stock', 0),
+            $request->boolean('preview'),
+            $request->integer('offset', 0),
+            $request->filled('limit') ? $request->integer('limit') : null,
+        );
+        $done = $report['next_offset'] === null;
 
-        return $this->success($report, $request->boolean('preview') ? 'Preview ready. Nothing has been saved yet.' : 'Import finished.');
+        return $this->success($report, $request->boolean('preview')
+            ? ($done ? 'Preview ready. Nothing has been saved yet.' : 'Previewing…')
+            : ($done ? 'Import finished.' : 'Importing…'));
     }
 
     /** Uploads cover images; each goes on the book whose sheet named that file. */
