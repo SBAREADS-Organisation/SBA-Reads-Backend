@@ -24,6 +24,8 @@ class OrderItem extends Model
         'total_price_usd',
         'author_payout_amount_usd',
         'platform_fee_amount_usd',
+        'bookstore_format_id',
+        'format_name',
     ];
 
     protected $casts = [
@@ -42,7 +44,13 @@ class OrderItem extends Model
 
     public function book()
     {
-        return $this->belongsTo(Book::class);
+        // An order line can be a printed Bookstore book, which ordinary book queries leave out.
+        return $this->belongsTo(Book::class)->withoutGlobalScope(Book::CATALOGUE);
+    }
+
+    public function bookstoreFormat()
+    {
+        return $this->belongsTo(BookstoreFormat::class);
     }
 
 

@@ -76,7 +76,28 @@ class Book extends Model
         'preorder_url',
         'is_preorder',
         'release_at',
+        'is_bookstore',
+        'display_author',
+        'bookstore_ref',
+        'cover_file',
     ];
+
+    /**
+     * Name of the global scope that keeps SBA Reads Bookstore (printed, website-only) books out of
+     * every ebook and app listing. Bookstore code opts out with withoutGlobalScope(Book::CATALOGUE).
+     */
+    public const CATALOGUE = 'ebook_catalogue';
+
+    /** Bookstore books, which are hidden from ordinary queries. */
+    public static function bookstore(): \Illuminate\Database\Eloquent\Builder
+    {
+        return static::withoutGlobalScope(self::CATALOGUE)->where('books.is_bookstore', true);
+    }
+
+    public function bookstoreFormats(): \Illuminate\Database\Eloquent\Relations\HasMany
+    {
+        return $this->hasMany(BookstoreFormat::class)->orderBy('position')->orderBy('id');
+    }
 
     protected $hidden = [
         'text_content',
@@ -142,6 +163,7 @@ class Book extends Model
             'physical_pricing' => 'array',
             'is_preorder'      => 'boolean',
             'release_at'       => 'datetime',
+            'is_bookstore'     => 'boolean',
         ];
     }
 
@@ -227,6 +249,16 @@ class Book extends Model
 
     protected static function booted(): void
     {
+        // Bookstore books are sold only on the website's Bookstore; nothing else lists them.
+        // (Checked once per process so that a deploy that runs before its migration doesn't break every book query.)
+        static::addGlobalScope(self::CATALOGUE, function (\Illuminate\Database\Eloquent\Builder $builder) {
+            static $ready;
+            $ready ??= \Illuminate\Support\Facades\Schema::hasColumn('books', 'is_bookstore');
+            if ($ready) {
+                $builder->where('books.is_bookstore', false);
+            }
+        });
+
         // Exclude text_content (potentially megabytes per book) from every query that
         // doesn't set its own SELECT. Opt out with withoutGlobalScope('without_text_content').
         static::addGlobalScope('without_text_content', function (\Illuminate\Database\Eloquent\Builder $builder) {

@@ -301,8 +301,13 @@ class OrderController extends Controller
                 }
             }
 
+            // Bookstore orders keep stock per edition, and payment already turned held copies into sales.
+            if ($order->isBookstore()) {
+                app(\App\Services\Bookstore\BookstoreService::class)->statusChanged($order, $order->status, $request->status);
+            }
+
             // Release reserved stock on cancellation
-            if ($request->status === 'cancelled') {
+            if ($request->status === 'cancelled' && ! $order->isBookstore()) {
                 $order->items->each(function ($item) {
                     if ($item->book) {
                         $release = min($item->quantity, $item->book->stock_reserved ?? 0);
@@ -314,7 +319,7 @@ class OrderController extends Controller
             }
 
             // On completion: deduct from stock permanently (reserved â†’ sold)
-            if ($request->status === 'completed' || $request->status === 'delivered') {
+            if (($request->status === 'completed' || $request->status === 'delivered') && ! $order->isBookstore()) {
                 $order->items->each(function ($item) {
                     if ($item->book) {
                         $qty = $item->quantity;

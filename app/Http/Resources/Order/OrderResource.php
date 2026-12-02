@@ -30,6 +30,7 @@ class OrderResource extends JsonResource
                     'quantity'    => $item->quantity,
                     'unit_price'  => $item->unit_price,
                     'total_price' => $item->total_price,
+                    'format'      => $item->format_name,
                     'book'        => new BookResource($item->book),
                 ];
             }),

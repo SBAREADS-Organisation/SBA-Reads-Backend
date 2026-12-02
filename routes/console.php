@@ -28,6 +28,9 @@ Schedule::command('books:sync-analytics')->dailyAt('00:30')->withoutOverlapping(
 // Grant library access to preordered books whose release date has now passed.
 Schedule::command('books:release-preorders')->hourly()->withoutOverlapping()->runInBackground();
 
+// SBA Reads Bookstore: put copies held by unpaid orders back on sale.
+Schedule::command('bookstore:release-unpaid')->everyTenMinutes()->withoutOverlapping();
+
 // SBA Creators: warn before a trial or paid plan ends, and confirm when it has.
 Schedule::command('creators:plan-reminders')->dailyAt('09:00')->withoutOverlapping()
     ->onFailure(fn () => CreatorAlerts::send('The plan reminder job failed'));

@@ -376,6 +376,26 @@ Route::prefix('creators')->group(function () {
     });
 });
 
+// SBA Reads Bookstore: printed books sold on the website only (never listed in the app).
+Route::prefix('bookstore')->controller(\App\Http\Controllers\Bookstore\BookstoreController::class)->group(function () {
+    Route::get('books', 'index');
+    Route::get('books/{book}', 'show');
+    Route::get('info', 'info');
+    Route::middleware(['auth:sanctum', 'throttle:20,1'])->post('checkout', 'checkout');
+});
+
+Route::middleware(['auth:sanctum', 'role:admin,superadmin,manager'])->prefix('admin/bookstore')->controller(\App\Http\Controllers\Bookstore\AdminBookstoreController::class)->group(function () {
+    Route::get('books', 'index');
+    Route::post('books', 'store');
+    Route::get('books/{id}', 'show')->where('id', '[0-9]+');
+    Route::post('books/{id}', 'update')->where('id', '[0-9]+');
+    Route::post('books/{id}/quick', 'quick')->where('id', '[0-9]+');
+    Route::delete('books/{id}', 'destroy')->where('id', '[0-9]+');
+    Route::post('import', 'import');
+    Route::post('covers', 'covers');
+    Route::get('orders', 'orders');
+});
+
 Route::middleware(['auth:sanctum', 'role:admin,superadmin,manager'])->prefix('admin/creators')->controller(\App\Http\Controllers\Creators\AdminCreatorsController::class)->group(function () {
     Route::get('/', 'overview');
     Route::get('{id}/products', 'products')->where('id', '[0-9]+');

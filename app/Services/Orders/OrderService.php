@@ -199,6 +199,12 @@ class OrderService
      * Nigeria is billed separately — no cost is added upfront.
      * Pickup orders have no shipping cost.
      */
+    /** The shipping charge in USD for a delivery country (the Bookstore uses the same rates). */
+    public function shippingCostUsd(string $country, string $deliveryType): float
+    {
+        return $this->getShippingCostUsd($country, $deliveryType);
+    }
+
     private function getShippingCostUsd(string $country, string $deliveryType): float
     {
         if ($deliveryType === 'pickup') {

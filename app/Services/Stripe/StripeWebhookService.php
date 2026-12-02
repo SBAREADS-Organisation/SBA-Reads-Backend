@@ -384,6 +384,12 @@ class StripeWebhookService
             $orderId = (int)$orderId;
             $order = $user->orders()->with('items.book.author')->findOrFail($orderId);
 
+            // Bookstore orders: SBA Reads' own stock, so copies are marked sold and no author is paid.
+            if ($order->isBookstore()) {
+                app(\App\Services\Bookstore\BookstoreService::class)->markPaid($order);
+                return;
+            }
+
             $wasAlreadyPaid = $order->status !== 'pending';
 
             if ($order->status === 'pending') {

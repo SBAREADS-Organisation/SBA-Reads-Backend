@@ -35,7 +35,14 @@ class Order extends Model
         'delivery_country',
         'shipping_cost',
         'shipping_cost_usd',
+        'channel',
     ];
+
+    /** Orders placed in the website's SBA Reads Bookstore. */
+    public function isBookstore(): bool
+    {
+        return $this->channel === 'bookstore';
+    }
 
     protected function casts(): array
     {
