@@ -496,6 +496,36 @@ class BookstoreService
         return $result;
     }
 
+    /**
+     * Reads a bookstore CSV (header row first) into rows keyed by lower-case column name.
+     *
+     * @return array<int, array<string, string>>|null null when it isn't a CSV with a header row
+     */
+    public static function readCsv(string $path): ?array
+    {
+        $handle = @fopen($path, 'r');
+        if (! $handle) {
+            return null;
+        }
+        $header = fgetcsv($handle);
+        if (! $header || count($header) < 2) {
+            fclose($handle);
+
+            return null;
+        }
+        $header = array_map(fn ($h) => strtolower(trim(preg_replace('/^\xEF\xBB\xBF/', '', (string) $h))), $header);
+        $rows = [];
+        while (($line = fgetcsv($handle)) !== false) {
+            if (count(array_filter($line, fn ($c) => trim((string) $c) !== '')) === 0) {
+                continue;
+            }
+            $rows[] = array_combine($header, array_pad(array_slice($line, 0, count($header)), count($header), ''));
+        }
+        fclose($handle);
+
+        return $rows;
+    }
+
     protected function number($value): ?float
     {
         if ($value === null || $value === '') {

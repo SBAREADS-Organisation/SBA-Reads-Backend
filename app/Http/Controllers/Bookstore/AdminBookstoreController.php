@@ -243,26 +243,6 @@ class AdminBookstoreController extends Controller
     /** @return array<int, array<string, string>>|null */
     private function readCsv(string $path): ?array
     {
-        $handle = fopen($path, 'r');
-        if (! $handle) {
-            return null;
-        }
-        $header = fgetcsv($handle);
-        if (! $header || count($header) < 2) {
-            fclose($handle);
-
-            return null;
-        }
-        $header = array_map(fn ($h) => strtolower(trim(preg_replace('/^\xEF\xBB\xBF/', '', (string) $h))), $header);
-        $rows = [];
-        while (($line = fgetcsv($handle)) !== false) {
-            if (count(array_filter($line, fn ($c) => trim((string) $c) !== '')) === 0) {
-                continue;
-            }
-            $rows[] = array_combine($header, array_pad(array_slice($line, 0, count($header)), count($header), ''));
-        }
-        fclose($handle);
-
-        return $rows;
+        return BookstoreService::readCsv($path);
     }
 }
