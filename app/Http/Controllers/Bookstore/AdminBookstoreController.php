@@ -51,8 +51,30 @@ class AdminBookstoreController extends Controller
                 'awaiting_payment' => (int) BookstoreFormat::sum('stock_reserved'),
             ],
             'categories' => $this->bookstore->categories(),
-            'pickup_address' => config('bookstore.pickup_address'),
+            'pickup' => [
+                'ng' => $this->bookstore->pickupAddress(BookstoreService::NIGERIA),
+                'intl' => $this->bookstore->pickupAddress(BookstoreService::INTERNATIONAL),
+            ],
         ]);
+    }
+
+    /** Pickup addresses: Lagos for naira orders, and the US location for dollar orders (empty = no pickup there). */
+    public function settings(Request $request): JsonResponse
+    {
+        $v = Validator::make($request->all(), [
+            'pickup_ng' => 'required|string|min:10|max:300',
+            'pickup_intl' => 'nullable|string|max:300',
+        ], ['pickup_ng.required' => 'Enter the Lagos pickup address.', 'pickup_ng.min' => 'Enter the full Lagos pickup address.']);
+        if ($v->fails()) {
+            return $this->error($v->errors()->first(), 422, $v->errors());
+        }
+        \App\Models\AppSetting::set('bookstore_pickup_ng', trim($request->input('pickup_ng')));
+        \App\Models\AppSetting::set('bookstore_pickup_intl', trim((string) $request->input('pickup_intl')) ?: null);
+
+        return $this->success(['pickup' => [
+            'ng' => $this->bookstore->pickupAddress(BookstoreService::NIGERIA),
+            'intl' => $this->bookstore->pickupAddress(BookstoreService::INTERNATIONAL),
+        ]], 'Pickup addresses saved.');
     }
 
     public function show(int $id): JsonResponse

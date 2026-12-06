@@ -30,10 +30,33 @@ class BookstoreService
 {
     // ---------------------------------------------------------------- reading
 
+    /**
+     * Where a buyer shops. Visitors in Nigeria see naira prices; everyone else ("intl") sees the
+     * dollar price, and only editions that have one, since the shop doesn't sell the others abroad.
+     */
+    public const NIGERIA = 'ng';
+    public const INTERNATIONAL = 'intl';
+
+    public static function region(?string $value): string
+    {
+        return $value === self::INTERNATIONAL ? self::INTERNATIONAL : self::NIGERIA;
+    }
+
+    /** Where pickup orders are collected, by region. Staff set these in the admin panel; null means no pickup there. */
+    public function pickupAddress(string $region): ?string
+    {
+        return $region === self::INTERNATIONAL
+            ? (\App\Models\AppSetting::get('bookstore_pickup_intl') ?: null)
+            : (\App\Models\AppSetting::get('bookstore_pickup_ng') ?: config('bookstore.pickup_address'));
+    }
+
     /** What a reader (or, with $staff, an admin) sees of a bookstore book. */
-    public function present(Book $book, bool $staff = false): array
+    public function present(Book $book, bool $staff = false, string $region = self::NIGERIA): array
     {
         $formats = $book->relationLoaded('bookstoreFormats') ? $book->bookstoreFormats : $book->bookstoreFormats()->get();
+        if (! $staff && $region === self::INTERNATIONAL) {
+            $formats = $formats->filter(fn (BookstoreFormat $f) => $f->price_usd > 0)->values();
+        }
         $cover = is_array($book->cover_image) ? ($book->cover_image['public_url'] ?? null) : null;
 
         $data = [
@@ -45,6 +68,7 @@ class BookstoreService
             'categories' => array_values($book->genres ?? []),
             'cover' => $cover,
             'price_from_ngn' => $formats->min('price_ngn'),
+            'price_from_usd' => $formats->whereNotNull('price_usd')->min('price_usd'),
             'in_stock' => $formats->contains(fn (BookstoreFormat $f) => $f->available() > 0),
             'formats' => $formats->map(fn (BookstoreFormat $f) => [
                 'id' => $f->id,
@@ -67,16 +91,18 @@ class BookstoreService
         return $data;
     }
 
-    /** Bookstore books a reader can see: not hidden, and with at least one edition. */
-    public function shelf()
+    /** Bookstore books a reader can see: not hidden, with an edition sold in their region. */
+    public function shelf(string $region = self::NIGERIA)
     {
-        return Book::bookstore()->where('books.archived', false)->whereHas('bookstoreFormats')->with('bookstoreFormats');
+        return Book::bookstore()->where('books.archived', false)
+            ->whereHas('bookstoreFormats', fn ($f) => $region === self::INTERNATIONAL ? $f->where('price_usd', '>', 0) : $f)
+            ->with('bookstoreFormats');
     }
 
     /** Every category in use, for the Bookstore's filters. */
-    public function categories(): array
+    public function categories(string $region = self::NIGERIA): array
     {
-        return $this->shelf()->get(['books.id', 'books.genres'])
+        return $this->shelf($region)->get(['books.id', 'books.genres'])
             ->flatMap(fn (Book $b) => $b->genres ?? [])
             ->countBy()->sortDesc()->keys()->values()->all();
     }
@@ -93,7 +119,13 @@ class BookstoreService
     {
         $currency = strtoupper($data['currency']);
         $pickup = $data['delivery_type'] === 'pickup';
-        $country = $pickup ? 'Nigeria' : trim((string) ($data['delivery_country'] ?? ''));
+        // Dollar orders are the international shop; naira orders the Lagos shop.
+        $region = $currency === 'USD' ? self::INTERNATIONAL : self::NIGERIA;
+        $pickupAddress = $pickup ? $this->pickupAddress($region) : null;
+        if ($pickup && ! $pickupAddress) {
+            throw new BookstoreException('Pickup is not available for this order. Please choose delivery.');
+        }
+        $country = $pickup ? ($region === self::INTERNATIONAL ? 'United States' : 'Nigeria') : trim((string) ($data['delivery_country'] ?? ''));
 
         // Merge repeated editions so one line can't sneak past the stock check.
         $wanted = [];
@@ -102,7 +134,7 @@ class BookstoreService
         }
         ksort($wanted);
 
-        return DB::transaction(function () use ($user, $data, $currency, $pickup, $country, $wanted) {
+        return DB::transaction(function () use ($user, $data, $currency, $pickup, $pickupAddress, $country, $wanted) {
             // Lock the editions (in id order, so two buyers can't deadlock) before counting copies.
             $formats = BookstoreFormat::whereIn('id', array_keys($wanted))->orderBy('id')->lockForUpdate()->get()->keyBy('id');
             $books = Book::bookstore()->whereIn('books.id', $formats->pluck('book_id'))->get()->keyBy('id');
@@ -126,7 +158,7 @@ class BookstoreService
                 }
                 $unit = $currency === 'USD' ? $format->price_usd : $format->price_ngn;
                 if ($currency === 'USD' && ! $unit) {
-                    throw new BookstoreException("\"{$book->title}\" can only be paid for in naira. Please choose naira at checkout.");
+                    throw new BookstoreException("\"{$book->title}\" ({$format->name}) is only sold in Nigeria. Please remove it from your cart.");
                 }
                 $lines[] = [$format, $book, $quantity, (float) $unit];
                 $subtotal += $unit * $quantity;
@@ -140,8 +172,8 @@ class BookstoreService
 
             $address = Address::create([
                 'user_id' => $user->id,
-                'address' => $pickup ? config('bookstore.pickup_address') : trim((string) $data['delivery_address']),
-                'city' => $pickup ? 'Lagos' : trim((string) ($data['delivery_state'] ?? '')),
+                'address' => $pickup ? $pickupAddress : trim((string) $data['delivery_address']),
+                'city' => $pickup ? ($currency === 'USD' ? 'Pickup' : 'Lagos') : trim((string) ($data['delivery_state'] ?? '')),
                 'country' => $country,
                 'postal_code' => '00000',
                 'is_default' => false,
@@ -154,7 +186,7 @@ class BookstoreService
                 'delivery_type' => $pickup ? 'pickup' : 'delivery',
                 'contact_name' => trim($data['contact_name']),
                 'contact_phone' => trim($data['contact_phone']),
-                'delivery_state' => $pickup ? 'Lagos' : trim((string) ($data['delivery_state'] ?? '')),
+                'delivery_state' => $pickup ? ($currency === 'USD' ? 'Pickup' : 'Lagos') : trim((string) ($data['delivery_state'] ?? '')),
                 'delivery_country' => $country,
                 'total_amount' => round($subtotal + $shipping, 2),
                 'platform_fee_amount' => round($subtotal, 2),
@@ -425,7 +457,8 @@ class BookstoreService
                         'id' => $existing?->id,
                         'name' => $name,
                         'price_ngn' => $this->number($row['price_ngn']),
-                        'price_usd' => $this->number($row['price_usd'] ?? null),
+                        // A sheet without a price_usd column leaves dollar prices as they are; a blank cell removes one.
+                        'price_usd' => array_key_exists('price_usd', $row) ? $this->number($row['price_usd']) : $existing?->price_usd,
                         'stock_quantity' => $stock !== null ? (int) $stock : ($existing ? $existing->stock_quantity : $defaultStock),
                     ];
                 }
@@ -435,13 +468,17 @@ class BookstoreService
                         $formats[] = ['id' => $kept->id, 'name' => $kept->name, 'price_ngn' => $kept->price_ngn, 'price_usd' => $kept->price_usd, 'stock_quantity' => $kept->stock_quantity];
                     }
                 }
-                $visible = ! in_array(strtolower((string) ($first['visible'] ?? 'yes')), ['no', 'n', '0', 'false', 'hidden'], true);
+                // Columns the sheet doesn't have keep the book's current values (e.g. a price-only sheet).
+                $has = fn (string $column) => array_key_exists($column, $first);
+                $visible = $has('visible')
+                    ? ! in_array(strtolower((string) $first['visible']), ['no', 'n', '0', 'false', 'hidden'], true)
+                    : ($book ? ! $book->archived : true);
                 $saved = $this->save($book, [
                     'ref' => $ref,
                     'title' => $first['title'],
-                    'author' => $first['author'] ?? null,
-                    'description' => $first['description'] ?? ($book?->description ?? ''),
-                    'categories' => array_map('trim', preg_split('/[;,]/', (string) ($first['categories'] ?? '')) ?: []),
+                    'author' => $has('author') ? $first['author'] : $book?->display_author,
+                    'description' => $has('description') ? $first['description'] : ($book?->description ?? ''),
+                    'categories' => $has('categories') ? (array_map('trim', preg_split('/[;,]/', (string) $first['categories'])) ?: []) : ($book?->genres ?? []),
                     'visible' => $visible,
                     'formats' => $formats,
                 ]);

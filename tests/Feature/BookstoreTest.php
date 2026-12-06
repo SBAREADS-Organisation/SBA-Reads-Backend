@@ -288,4 +288,59 @@ class BookstoreTest extends TestCase
         $this->assertSame('https://res.cloudinary.com/x/drift.JPEG', $drift->fresh()->cover_image['public_url']);
         $this->getJson('/api/admin/bookstore/books?filter=no_cover')->assertJsonPath('data.total', 1)->assertJsonPath('data.books.0.title', 'No Cover Named');
     }
+
+    #[Test]
+    public function visitors_outside_nigeria_see_dollar_prices_and_only_books_sold_abroad(): void
+    {
+        $both = $this->stocked('Making it Big', 5, 24.99); // Paperback ₦ only, Hardback ₦ and $
+        $this->stocked('Lagos Only');
+
+        // Nigeria: everything, in naira.
+        $this->getJson('/api/bookstore/books')->assertJsonPath('data.total', 2);
+        // Abroad: only books with a dollar price, and only their dollar editions.
+        $this->getJson('/api/bookstore/books?region=intl')->assertJsonPath('data.total', 1)
+            ->assertJsonPath('data.books.0.title', 'Making it Big')
+            ->assertJsonCount(1, 'data.books.0.formats')
+            ->assertJsonPath('data.books.0.formats.0.name', 'Hardback')
+            ->assertJsonPath('data.books.0.price_from_usd', 24.99);
+        $this->getJson('/api/bookstore/books/lagos-only?region=intl')->assertNotFound();
+        $this->getJson("/api/bookstore/books/{$both->slug}?region=intl")->assertOk()->assertJsonCount(1, 'data.book.formats');
+
+        // No US pickup until staff add an address; then dollar pickups use it.
+        $this->getJson('/api/bookstore/info?region=intl')->assertJsonPath('data.pickup_address', null);
+        Sanctum::actingAs(User::factory()->create(['account_type' => 'reader']));
+        $hard = $both->bookstoreFormats[1];
+        $this->order([['format_id' => $hard->id, 'quantity' => 1]], ['currency' => 'USD'])->assertStatus(422)
+            ->assertJsonPath('error', 'Pickup is not available for this order. Please choose delivery.');
+
+        Sanctum::actingAs($this->admin());
+        $this->postJson('/api/admin/bookstore/settings', ['pickup_ng' => 'SBA Reads Bookstore, 1 James Robertson Road, Surulere, Lagos', 'pickup_intl' => 'SBA Reads US, 10 Main St, Houston, TX'])
+            ->assertOk()->assertJsonPath('data.pickup.intl', 'SBA Reads US, 10 Main St, Houston, TX');
+        $this->getJson('/api/bookstore/info?region=intl')->assertJsonPath('data.pickup_address', 'SBA Reads US, 10 Main St, Houston, TX');
+
+        Sanctum::actingAs(User::factory()->create(['account_type' => 'reader']));
+        $id = $this->order([['format_id' => $hard->id, 'quantity' => 1]], ['currency' => 'USD'])->assertCreated()->json('data.order.id');
+        $this->assertSame('SBA Reads US, 10 Main St, Houston, TX', Order::find($id)->deliveryAddress->address);
+        $this->assertSame(24.99, round((float) $this->payments[0]['amount'], 2)); // pickup: no shipping
+    }
+
+    #[Test]
+    public function a_price_only_sheet_changes_prices_and_nothing_else(): void
+    {
+        Sanctum::actingAs($this->admin());
+        $full = "ref,title,author,categories,format,price_ngn,price_usd,stock,visible,description\n"
+            . "u1,Drift,Rev. Kayode,Faith,Paperback,7000,,3,yes,A long description\n"
+            . "u2,Hidden Gem,Someone,Fiction,Paperback,5000,,2,no,Words\n";
+        $this->post('/api/admin/bookstore/import', ['file' => UploadedFile::fake()->createWithContent('a.csv', $full)], ['Accept' => 'application/json'])->assertOk();
+
+        $prices = "ref,title,author,format,price_ngn,price_usd\nu1,Drift,Rev. Kayode,Paperback,7500,12.5\nu2,Hidden Gem,Someone,Paperback,5000,\n";
+        $this->post('/api/admin/bookstore/import', ['file' => UploadedFile::fake()->createWithContent('b.csv', $prices)], ['Accept' => 'application/json'])
+            ->assertOk()->assertJsonPath('data.updated_books', 2);
+
+        $drift = Book::bookstore()->where('bookstore_ref', 'u1')->first();
+        $this->assertSame('A long description', $drift->description);
+        $this->assertSame(['Faith'], $drift->genres);
+        $this->assertSame([7500.0, 12.5, 3], [$drift->bookstoreFormats[0]->price_ngn, $drift->bookstoreFormats[0]->price_usd, $drift->bookstoreFormats[0]->stock_quantity]);
+        $this->assertTrue((bool) Book::bookstore()->where('bookstore_ref', 'u2')->value('archived'), 'a hidden book stays hidden');
+    }
 }

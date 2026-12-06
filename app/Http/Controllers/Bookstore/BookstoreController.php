@@ -24,7 +24,8 @@ class BookstoreController extends Controller
 
     public function index(Request $request): JsonResponse
     {
-        $query = $this->bookstore->shelf();
+        $region = BookstoreService::region($request->input('region'));
+        $query = $this->bookstore->shelf($region);
 
         if ($request->filled('search')) {
             $term = '%' . mb_strtolower(trim((string) $request->input('search'))) . '%';
@@ -34,8 +35,8 @@ class BookstoreController extends Controller
             $query->whereJsonContains('books.genres', (string) $request->input('category'));
         }
         match ($request->input('sort')) {
-            'price_low' => $query->orderBy(\App\Models\BookstoreFormat::selectRaw('min(price_ngn)')->whereColumn('book_id', 'books.id')),
-            'price_high' => $query->orderByDesc(\App\Models\BookstoreFormat::selectRaw('min(price_ngn)')->whereColumn('book_id', 'books.id')),
+            'price_low' => $query->orderBy(\App\Models\BookstoreFormat::selectRaw($region === BookstoreService::INTERNATIONAL ? 'min(price_usd)' : 'min(price_ngn)')->whereColumn('book_id', 'books.id')),
+            'price_high' => $query->orderByDesc(\App\Models\BookstoreFormat::selectRaw($region === BookstoreService::INTERNATIONAL ? 'min(price_usd)' : 'min(price_ngn)')->whereColumn('book_id', 'books.id')),
             'title' => $query->orderBy('books.title'),
             default => $query->orderByDesc('books.created_at')->orderBy('books.title'),
         };
@@ -43,35 +44,39 @@ class BookstoreController extends Controller
         $page = $query->paginate(min(60, max(1, $request->integer('items_per_page', 24))));
 
         return $this->success([
-            'books' => $page->getCollection()->map(fn (Book $b) => $this->bookstore->present($b))->values(),
+            'books' => $page->getCollection()->map(fn (Book $b) => $this->bookstore->present($b, false, $region))->values(),
             'current_page' => $page->currentPage(),
             'last_page' => $page->lastPage(),
             'total' => $page->total(),
         ]);
     }
 
-    public function show(string $book): JsonResponse
+    public function show(Request $request, string $book): JsonResponse
     {
-        $found = $this->bookstore->shelf()->where(fn ($q) => ctype_digit($book) ? $q->where('books.id', (int) $book) : $q->where('books.slug', $book))->first();
+        $region = BookstoreService::region($request->input('region'));
+        $found = $this->bookstore->shelf($region)->where(fn ($q) => ctype_digit($book) ? $q->where('books.id', (int) $book) : $q->where('books.slug', $book))->first();
         if (! $found) {
             return $this->error('This book is not in the bookstore.', 404);
         }
-        $more = $this->bookstore->shelf()->where('books.id', '!=', $found->id)
+        $more = $this->bookstore->shelf($region)->where('books.id', '!=', $found->id)
             ->where(fn ($q) => $found->display_author ? $q->where('books.display_author', $found->display_author) : $q->whereRaw('1 = 0'))
             ->limit(8)->get();
 
         return $this->success([
-            'book' => $this->bookstore->present($found),
-            'more_by_author' => $more->map(fn (Book $b) => $this->bookstore->present($b))->values(),
+            'book' => $this->bookstore->present($found, false, $region),
+            'more_by_author' => $more->map(fn (Book $b) => $this->bookstore->present($b, false, $region))->values(),
         ]);
     }
 
     /** Categories for the filters, and how pickup works. */
-    public function info(): JsonResponse
+    public function info(Request $request): JsonResponse
     {
+        $region = BookstoreService::region($request->input('region'));
+
         return $this->success([
-            'categories' => $this->bookstore->categories(),
-            'pickup_address' => config('bookstore.pickup_address'),
+            'region' => $region,
+            'categories' => $this->bookstore->categories($region),
+            'pickup_address' => $this->bookstore->pickupAddress($region),
         ]);
     }
 

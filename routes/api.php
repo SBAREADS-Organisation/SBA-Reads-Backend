@@ -394,6 +394,7 @@ Route::middleware(['auth:sanctum', 'role:admin,superadmin,manager'])->prefix('ad
     Route::post('import', 'import');
     Route::post('covers', 'covers');
     Route::get('orders', 'orders');
+    Route::post('settings', 'settings');
 });
 
 Route::middleware(['auth:sanctum', 'role:admin,superadmin,manager'])->prefix('admin/creators')->controller(\App\Http\Controllers\Creators\AdminCreatorsController::class)->group(function () {
