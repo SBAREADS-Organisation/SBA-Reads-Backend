@@ -101,7 +101,24 @@ class InternationalCardPaymentTest extends TestCase
         $this->cardPaid($transaction, 1000);
 
         $this->assertTrue($course->purchasedBy($buyer));
-        $this->assertEquals(14625, $this->creatorWallet($course)); // ₦15,000 less the 2.5% fee, as for a naira sale
+        // ₦15,000 less the plan's overseas fee (4.5% on Pro), since a dollar card payment costs more to take.
+        $this->assertEquals(14325, $this->creatorWallet($course));
+        $this->assertEquals(675, (float) \App\Models\CreatorPurchase::firstWhere('product_id', $course->id)->fee);
+    }
+
+    #[Test]
+    public function when_the_buyer_pays_the_fee_a_dollar_buyer_pays_the_overseas_fee(): void
+    {
+        $course = $this->course();
+        $course->store->update(['fee_payer' => 'buyer']);
+        Sanctum::actingAs(User::factory()->create(['account_type' => 'reader']));
+
+        // In naira: ₦15,000 + 2.5% = ₦15,375. By card in dollars: ₦15,000 + 4.5% = ₦15,675 = $10.45.
+        $this->getJson("/api/creators/products/{$course->id}/quote")->assertOk()
+            ->assertJsonPath('data.amount_to_pay', 15375)->assertJsonPath('data.amount_to_pay_usd', 10.45);
+        $this->postJson("/api/creators/products/{$course->id}/buy", ['pay_in' => 'USD'])->assertOk()
+            ->assertJsonPath('data.amount', 10.45);
+        $this->assertSame(1045, $this->sessions[0]['amount']);
     }
 
     #[Test]

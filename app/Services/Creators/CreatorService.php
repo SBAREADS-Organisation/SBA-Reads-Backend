@@ -26,16 +26,18 @@ class CreatorService
      * store's current plan; the store decides whether the buyer pays it on top or it comes out of earnings.
      *
      * A discount code comes off the price first; an affiliate's commission comes out of the creator's earning.
+     * $payIn is the currency the buyer pays in: a card payment in dollars costs more to take, so it uses the
+     * plan's overseas fee even though the product is priced in naira.
      *
      * @return array{list_price: float, discount: float, discount_id: ?int, price: float, fee: float, amount_paid: float, creator_earning: float, affiliate_id: ?int, affiliate_earning: float, fee_payer: string, plan: string}
      */
-    public function quote(CreatorProduct $product, ?CreatorDiscount $discount = null, ?CreatorAffiliate $affiliate = null, ?float $priceOverride = null): array
+    public function quote(CreatorProduct $product, ?CreatorDiscount $discount = null, ?CreatorAffiliate $affiliate = null, ?float $priceOverride = null, ?string $payIn = null): array
     {
         $store = $product->store;
         $listPrice = round($priceOverride ?? (float) $product->price, 2);
         $off = $discount ? $discount->amountOff($listPrice) : 0.0;
         $price = round($listPrice - $off, 2);
-        $fee = round($price * $store->feeRate($product->currency), 2);
+        $fee = round($price * $store->feeRate($payIn ?? $product->currency), 2);
         $buyerPays = $store->fee_payer === 'buyer';
         $earning = $buyerPays ? $price : round($price - $fee, 2);
         $commission = $affiliate && $store->affiliate_rate ? round($earning * (float) $store->affiliate_rate, 2) : 0.0;

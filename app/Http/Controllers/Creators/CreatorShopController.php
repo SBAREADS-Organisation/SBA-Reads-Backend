@@ -116,11 +116,10 @@ class CreatorShopController extends Controller
         if ($problem) {
             return $this->error($problem, 422);
         }
-        $quote = $this->service->quote($product, $discount, $affiliate);
-
         // Buyers abroad can pay by card in US dollars (Stripe). Instalments and automatic renewal
         // need a saved Paystack card, so those stay with naira payments.
         $inDollars = strtoupper((string) $request->input('pay_in')) === 'USD';
+        $quote = $this->service->quote($product, $discount, $affiliate, null, $inDollars ? 'USD' : null);
 
         // Pay in instalments: courses only, at or above the minimum, card or link for the later payments.
         $instalments = $request->integer('instalments');
@@ -139,7 +138,7 @@ class CreatorShopController extends Controller
         // The checkout offer: another product at a special price, paid in the same payment.
         $upsell = null;
         if ($request->boolean('upsell') && ($offer = $product->activeUpsell()) && ! $offer->purchasedBy($user) && $quote['price'] > 0) {
-            $upsell = [$offer, $this->service->quote($offer, null, $affiliate, (float) $product->upsell_price)];
+            $upsell = [$offer, $this->service->quote($offer, null, $affiliate, (float) $product->upsell_price, $inDollars ? 'USD' : null)];
         }
 
         // Free, or made free by a 100% discount code.
@@ -231,10 +230,12 @@ class CreatorShopController extends Controller
         $quote = $this->service->quote($product, $discount, $affiliate);
 
         // What a buyer abroad pays by card, at today's rate (shown before they choose to pay in dollars).
+        // Card payments in dollars carry the plan's overseas fee.
         $usd = null;
-        if ($quote['amount_paid'] > 0) {
+        $usdQuote = $this->service->quote($product, $discount, $affiliate, null, 'USD');
+        if ($usdQuote['amount_paid'] > 0) {
             try {
-                $usd = ceil(app(\App\Services\Paystack\CurrencyConversionService::class)->convert((float) $quote['amount_paid'], $product->currency, 'USD') * 100) / 100;
+                $usd = ceil(app(\App\Services\Paystack\CurrencyConversionService::class)->convert((float) $usdQuote['amount_paid'], $product->currency, 'USD') * 100) / 100;
             } catch (\Throwable) {
                 $usd = null;
             }
