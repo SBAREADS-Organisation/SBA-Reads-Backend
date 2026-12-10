@@ -20,6 +20,10 @@ jobs:
           username: ubuntu
           key: ${{ secrets.SSH_KEY }}
           script: |
+            # Problems are collected and reported at the end: services still restart, but the
+            # GitHub run then shows as failed instead of "success".
+            FAILED=""
+
             # ── 1. Free disk space before doing anything ──────────────────────
             sudo apt-get clean -y
             sudo rm -rf /home/ubuntu/.npm /root/.npm /tmp/sbareads_* /tmp/sbareads_pdf_* /tmp/sbareads_chunk_* /tmp/sbareads_audio_*
@@ -41,8 +45,8 @@ jobs:
 
             # ── 3. Pull latest code ───────────────────────────────────────────
             cd /home/ubuntu/SBA-Reads-Backend
-            git fetch origin
-            git reset --hard origin/main
+            # Nothing has changed on the live site yet, so stop here if the code can't be fetched.
+            git fetch origin && git reset --hard origin/main || { echo "DEPLOY FAILED: could not fetch the latest code"; exit 1; }
 
             # ── 4. Sync to production (exclude .env, git, vendor) ────────────
             sudo rsync -a \
@@ -54,7 +58,7 @@ jobs:
               --exclude='storage/app/private/voice-samples/*.mp3' \
               --exclude='storage/app/private/voice-samples/*.wav' \
               --exclude='storage/app/private/voice-samples/*.aac' \
-              /home/ubuntu/SBA-Reads-Backend/ /var/www/html/
+              /home/ubuntu/SBA-Reads-Backend/ /var/www/html/ || { echo "DEPLOY FAILED: could not copy the code to /var/www/html"; exit 1; }
 
             cd /var/www/html
 
@@ -78,7 +82,7 @@ jobs:
               || echo "REDIS_CLIENT=predis" | sudo tee -a /var/www/html/.env
 
             # ── 7. Install PHP dependencies ───────────────────────────────────
-            composer install --no-dev --optimize-autoloader --no-interaction
+            composer install --no-dev --optimize-autoloader --no-interaction || FAILED="$FAILED composer-install"
 
             # ── 8. Fix ownership ──────────────────────────────────────────────
             sudo chown -R www-data:www-data /var/www/html
@@ -141,12 +145,12 @@ jobs:
 
             # ── 10. Clear and rebuild Laravel caches ──────────────────────────
             sudo -u www-data php artisan optimize:clear
-            sudo -u www-data php artisan config:cache || echo "Config cache failed"
-            sudo -u www-data php artisan route:cache  || echo "Route cache failed"
+            sudo -u www-data php artisan config:cache || FAILED="$FAILED config-cache"
+            sudo -u www-data php artisan route:cache  || FAILED="$FAILED route-cache"
             sudo -u www-data php artisan view:cache   || echo "View cache failed"
 
             # ── 10. Run migrations ────────────────────────────────────────────
-            sudo -u www-data php artisan migrate --force || echo "Migration failed"
+            sudo -u www-data php artisan migrate --force || FAILED="$FAILED migrations"
 
             # ── 10a. Seed one-time data (idempotent — skips if already exists) ─
             sudo -u www-data php artisan db:seed --class=BorrowSenseBookSeeder --force || echo "Seeder skipped or failed"
@@ -176,11 +180,19 @@ jobs:
 
             # ── 12. Restart services ──────────────────────────────────────────
             sudo systemctl reload nginx
-            sudo systemctl restart php8.4-fpm
+            sudo systemctl restart php8.4-fpm || FAILED="$FAILED php-restart"
             sudo supervisorctl restart sba-horizon || sudo supervisorctl start sba-horizon
 
             # ── 13. Final disk check ──────────────────────────────────────────
             df -h /
             free -h
 
+            # ── 14. The API must answer after the restart ────────────────────
+            sleep 3
+            curl -sf -o /dev/null --max-time 20 https://api-prod.sbareads.com/api/creators/plans || FAILED="$FAILED api-not-answering"
+
+            if [ -n "$FAILED" ]; then
+              echo "DEPLOY FAILED:$FAILED"
+              exit 1
+            fi
             echo "Deployment completed successfully!"
