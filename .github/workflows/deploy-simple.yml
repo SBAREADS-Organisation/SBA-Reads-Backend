@@ -82,7 +82,9 @@ jobs:
               || echo "REDIS_CLIENT=predis" | sudo tee -a /var/www/html/.env
 
             # ── 7. Install PHP dependencies ───────────────────────────────────
-            composer install --no-dev --optimize-autoloader --no-interaction || FAILED="$FAILED composer-install"
+            # As root: after the first deploy the folder belongs to www-data, so the ubuntu user can't
+            # write vendor/. Ownership is put back in step 8.
+            sudo env COMPOSER_ALLOW_SUPERUSER=1 "$(command -v composer)" install --no-dev --optimize-autoloader --no-interaction || FAILED="$FAILED composer-install"
 
             # ── 8. Fix ownership ──────────────────────────────────────────────
             sudo chown -R www-data:www-data /var/www/html
@@ -188,8 +190,12 @@ jobs:
             free -h
 
             # ── 14. The API must answer after the restart ────────────────────
-            sleep 3
-            curl -sf -o /dev/null --max-time 20 https://api-prod.sbareads.com/api/creators/plans || FAILED="$FAILED api-not-answering"
+            API_OK=""
+            for attempt in 1 2 3 4 5 6; do
+              sleep 5
+              if curl -sf -o /dev/null --max-time 20 https://api-prod.sbareads.com/api/creators/plans; then API_OK=1; break; fi
+            done
+            [ -n "$API_OK" ] || FAILED="$FAILED api-not-answering"
 
             if [ -n "$FAILED" ]; then
               echo "DEPLOY FAILED:$FAILED"
