@@ -140,8 +140,15 @@ class HealBookLibrary extends Command
             ->get(['user_id', 'book_id'])
             ->mapWithKeys(fn ($r) => [$r->user_id . ':' . $r->book_id => true]);
 
+        // A paid preorder opens only once it is released and its file is uploaded (books:release-preorders).
+        $unreleased = DB::table('books')->where('is_preorder', true)
+            ->where(fn ($q) => $q->where('release_at', '>', now())
+                ->orWhereRaw("books.files IS NULL OR books.files::text IN ('null', '[]')"))
+            ->pluck('id')->flip();
+
         $missing = $expanded
             ->filter(fn ($r) => !isset($existing[$r->user_id . ':' . $r->book_id]))
+            ->reject(fn ($r) => isset($unreleased[$r->book_id]))
             ->values();
 
         if ($missing->isEmpty()) {

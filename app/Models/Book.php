@@ -106,13 +106,28 @@ class Book extends Model
         'audio_segments',
     ];
 
+    /** Whether the readable book file (PDF) has been uploaded. A preorder can be listed before it. */
+    public function hasBookFile(): bool
+    {
+        return ! empty($this->files);
+    }
+
     /**
-     * What a buyer pays: the discounted price when it is a real discount, otherwise the list price.
+     * A preorder stays unreleased until its release date AND until the book file is uploaded, so
+     * buyers never get an empty book if the date passes before the author uploads it.
      */
     public function isUnreleasedPreorder(): bool
     {
-        return $this->is_preorder && $this->release_at && $this->release_at->isFuture();
+        if (! $this->is_preorder) {
+            return false;
+        }
+
+        return ($this->release_at && $this->release_at->isFuture()) || ! $this->hasBookFile();
     }
+
+    /**
+     * What a buyer pays: the discounted price when it is a real discount, otherwise the list price.
+     */
 
     public function sellingPrice(): float
     {

@@ -42,13 +42,14 @@ class PaidPreorderTest extends TestCase
         $this->author = User::factory()->create(['account_type' => 'author', 'wallet_balance' => 0]);
     }
 
-    private function book(bool $unreleased): Book
+    private function book(bool $unreleased, bool $withFile = true): Book
     {
         return Book::factory()->create([
             'author_id' => $this->author->id,
             'actual_price' => 10,
             'is_preorder' => $unreleased,
             'release_at' => $unreleased ? now()->addWeek() : null,
+            'files' => $withFile ? [['public_url' => 'https://example.com/book.pdf', 'public_id' => 'books/content/book.pdf']] : [],
         ]);
     }
 
@@ -165,6 +166,97 @@ class PaidPreorderTest extends TestCase
 
         $this->assertSame('paid', $purchase->status);
         $this->assertTrue($this->owns($book));
+    }
+
+    #[Test]
+    #[DataProvider('providers')]
+    public function a_preorder_without_its_file_waits_for_the_file_even_after_the_release_date(string $provider): void
+    {
+        $book = $this->book(unreleased: true, withFile: false);
+        $purchase = $this->pay($provider, $book);
+        $this->assertSame('preordered', $purchase->status);
+
+        $book->update(['release_at' => now()->subMinute()]);
+        $this->artisan('books:release-preorders')->assertSuccessful();
+        Sanctum::actingAs($this->reader);
+        $this->getJson('/api/books/my-purchases')->assertOk();
+
+        $this->assertFalse($this->owns($book));
+        $this->assertSame('preordered', $purchase->fresh()->status);
+
+        // The author uploads the file: the next run gives buyers the book.
+        $book->update(['files' => [['public_url' => 'https://example.com/book.pdf', 'public_id' => 'books/content/book.pdf']]]);
+        $this->artisan('books:release-preorders')->assertSuccessful();
+
+        $this->assertTrue($this->owns($book));
+        $this->assertSame('paid', $purchase->fresh()->status);
+    }
+
+    #[Test]
+    public function a_purchase_after_the_release_date_still_waits_for_a_missing_file(): void
+    {
+        $book = $this->book(unreleased: true, withFile: false);
+        $book->update(['release_at' => now()->subDay()]);
+
+        $purchase = $this->pay('paystack', $book);
+
+        $this->assertSame('preordered', $purchase->status);
+        $this->assertFalse($this->owns($book));
+    }
+
+    private function upload(array $fields): \Illuminate\Testing\TestResponse
+    {
+        \Illuminate\Support\Facades\Storage::fake('s3');
+        $media = \App\Models\MediaUpload::firstOrCreate(['public_id' => 'covers/x'], [
+            'context' => 'book_cover', 'type' => 'image', 'folder' => 'covers',
+            'url' => 'https://img.example/x.png', 'watermarked' => false, 'is_temporary' => false,
+        ]);
+        $this->mock(\App\Services\Cloudinary\CloudinaryMediaUploadService::class)
+            ->shouldReceive('upload')->andReturn(['url' => 'https://img.example/x.png', 'public_id' => 'covers/x', 'id' => $media->id]);
+        $author = User::factory()->create(['account_type' => 'author', 'kyc_status' => 'verified']);
+        Sanctum::actingAs($author);
+
+        return $this->post('/api/books', ['books' => [[
+            'title' => 'Coming Soon', 'description' => 'Out next month.', 'actual_price' => '9.99', 'currency' => 'USD',
+            'author_id' => $author->id, 'authors' => [$author->id], 'meta_data' => ['pages' => '120'],
+            'cover_image' => \Illuminate\Http\UploadedFile::fake()->create('cover.png', 100, 'image/png'),
+            ...$fields,
+        ]]], ['Accept' => 'application/json']);
+    }
+
+    #[Test]
+    public function a_preorder_can_be_uploaded_before_its_book_file(): void
+    {
+        $this->upload(['is_preorder' => '1', 'release_at' => now()->addMonth()->toDateString()])->assertCreated();
+
+        $book = Book::where('title', 'Coming Soon')->firstOrFail();
+        $this->assertTrue($book->is_preorder);
+        $this->assertFalse($book->hasBookFile());
+        $this->assertTrue($book->isUnreleasedPreorder());
+    }
+
+    #[Test]
+    public function a_book_that_is_not_a_preorder_still_needs_its_file(): void
+    {
+        $this->upload([])->assertStatus(400)->assertJsonPath('error', 'Please upload your book file (PDF).');
+        $this->upload(['is_preorder' => '1'])->assertStatus(400)
+            ->assertJsonPath('error','Please set a release date for your preorder, or upload your book file (PDF).');
+        $this->assertDatabaseMissing('books', ['title' => 'Coming Soon']);
+    }
+
+    #[Test]
+    public function the_author_is_reminded_to_upload_a_missing_preorder_file(): void
+    {
+        $due = $this->book(unreleased: true, withFile: false);
+        $due->update(['release_at' => now()->addDays(3)->setTime(12, 0)]);
+        $notDue = $this->book(unreleased: true, withFile: false);
+        $notDue->update(['release_at' => now()->addDays(5)->setTime(12, 0)]);
+        $this->book(unreleased: true); // has its file
+
+        $this->artisan('books:remind-preorder-files')->expectsOutput('Sent 1 preorder file reminder(s).')->assertSuccessful();
+
+        Mail::assertSent(\App\Mail\Generic\GenericAppNotification::class, fn ($mail) => $mail->hasTo($this->author->email)
+            && str_contains($mail->body, $due->title) && str_contains($mail->body, 'released in 3 days'));
     }
 
     #[Test]

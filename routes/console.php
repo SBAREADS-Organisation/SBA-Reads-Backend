@@ -28,6 +28,9 @@ Schedule::command('books:sync-analytics')->dailyAt('00:30')->withoutOverlapping(
 // Grant library access to preordered books whose release date has now passed.
 Schedule::command('books:release-preorders')->hourly()->withoutOverlapping()->runInBackground();
 
+// Preorders listed without their book file: remind the author before and after the release date.
+Schedule::command('books:remind-preorder-files')->dailyAt('08:00')->withoutOverlapping();
+
 // SBA Reads Bookstore: put copies held by unpaid orders back on sale.
 Schedule::command('bookstore:release-unpaid')->everyTenMinutes()->withoutOverlapping();
 

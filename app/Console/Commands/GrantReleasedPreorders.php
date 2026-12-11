@@ -29,8 +29,10 @@ class GrantReleasedPreorders extends Command
             WHERE dbp.status = 'preordered'
               AND (
                   books.is_preorder = false
-                  OR books.release_at IS NULL
-                  OR books.release_at <= ?::timestamp
+                  OR (
+                      (books.release_at IS NULL OR books.release_at <= ?::timestamp)
+                      AND {$this->hasFile('books')}
+                  )
               )
             ON CONFLICT DO NOTHING
         ", [$now, $now, $now]);
@@ -49,8 +51,10 @@ class GrantReleasedPreorders extends Command
                       ON books.id = dbpi2.book_id
                   WHERE dbp2.status = 'preordered'
                     AND books.is_preorder = true
-                    AND books.release_at IS NOT NULL
-                    AND books.release_at > ?::timestamp
+                    AND (
+                        (books.release_at IS NOT NULL AND books.release_at > ?::timestamp)
+                        OR NOT {$this->hasFile('books')}
+                    )
               )
         ", [$now]);
 
@@ -61,5 +65,11 @@ class GrantReleasedPreorders extends Command
         $this->info("Granted access for {$granted} preordered book(s).");
 
         return self::SUCCESS;
+    }
+
+    /** SQL: the book file (PDF) has been uploaded. A preorder can be listed before its file. */
+    private function hasFile(string $table): string
+    {
+        return "({$table}.files IS NOT NULL AND {$table}.files::text NOT IN ('null', '[]'))";
     }
 }

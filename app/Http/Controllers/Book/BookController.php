@@ -423,12 +423,20 @@ class BookController extends Controller
 
             $validatedBooks = $validator->validated()['books'];
 
-            // Each book needs either an uploaded file or a pre-uploaded S3 key.
+            // Each book needs either an uploaded file or a pre-uploaded S3 key, except a preorder with a
+            // release date: it can be listed first and the file uploaded later (buyers get access only
+            // once the file is there).
             foreach ($validatedBooks as $bookData) {
                 $hasFile    = ! empty($bookData['files']);
                 $hasS3Key   = ! empty($bookData['file_s3_key']);
+                $isPreorder = filter_var($bookData['is_preorder'] ?? false, FILTER_VALIDATE_BOOLEAN);
                 if (! $hasFile && ! $hasS3Key) {
-                    return $this->error('Please upload your book file (PDF).', 400);
+                    if (! $isPreorder) {
+                        return $this->error('Please upload your book file (PDF).', 400);
+                    }
+                    if (empty($bookData['release_at'])) {
+                        return $this->error('Please set a release date for your preorder, or upload your book file (PDF).', 400);
+                    }
                 }
             }
 
@@ -1665,10 +1673,7 @@ class BookController extends Controller
                     }
 
                     $book             = $books->find($bookId);
-                    $isUnreleased     = $book
-                        && $book->is_preorder
-                        && $book->release_at
-                        && $book->release_at->isFuture();
+                    $isUnreleased     = $book && $book->isUnreleasedPreorder();
 
                     if ($isUnreleased) {
                         // Record preorder claim; scheduler grants access on release date
@@ -2440,12 +2445,14 @@ class BookController extends Controller
                 )->pluck('book_id')->all();
 
                 // Released preorders: preordered purchases where the book's release_at has passed
+                // and the book file has been uploaded.
                 $releasedPreorderIds = DigitalBookPurchaseItem::whereHas('digitalBookPurchase', fn ($q) =>
                     $q->where('user_id', $user->id)->where('status', 'preordered')
                 )->whereHas('book', fn ($q) =>
                     $q->where(function ($bq) {
                         $bq->whereNull('release_at')->orWhere('release_at', '<=', now());
-                    })
+                    })->where(fn ($bq) => $bq->where('is_preorder', false)
+                        ->orWhereRaw("books.files IS NOT NULL AND books.files::text NOT IN ('null', '[]')"))
                 )->pluck('book_id')->all();
 
                 // PostgreSQL JSON extraction: prefer meta_data->>'book_id'; fall back to
@@ -2478,6 +2485,15 @@ class BookController extends Controller
                     array_unique(array_merge($paidDigitalIds, $releasedPreorderIds, $paidIapIds, $paidAudioIds)),
                     $ownedBookIds
                 ));
+
+                // A paid preorder (e.g. bought on iPhone) only opens once it is released and its file is uploaded.
+                if (! empty($missingIds)) {
+                    $unreleasedIds = Book::whereIn('id', $missingIds)->where('is_preorder', true)
+                        ->where(fn ($q) => $q->where('release_at', '>', now())
+                            ->orWhereRaw("books.files IS NULL OR books.files::text IN ('null', '[]')"))
+                        ->pluck('id')->all();
+                    $missingIds = array_values(array_diff($missingIds, $unreleasedIds));
+                }
 
                 if (! empty($missingIds)) {
                     app(BookPurchaseService::class)->addBooksToUserLibrary($user, $missingIds);

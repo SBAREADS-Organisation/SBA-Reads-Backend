@@ -309,9 +309,7 @@ class AppStorePurchaseController extends Controller
                             $alreadyPurchased = $bookPurchaseService->userOwnsBook($user, $book->id);
 
                             if (! $alreadyPurchased) {
-                                $isUnreleasedPreorder = $book->is_preorder
-                                    && $book->release_at
-                                    && $book->release_at->isFuture();
+                                $isUnreleasedPreorder = $book->isUnreleasedPreorder();
 
                                 if ($isUnreleasedPreorder) {
                                     // Paid preorder — money charged by Apple, reading access deferred to release_at.
@@ -348,7 +346,7 @@ class AppStorePurchaseController extends Controller
                                         'id'         => $book->id,
                                         'product_id' => $productId,
                                         'title'      => $book->title,
-                                        'release_at' => $book->release_at->toISOString(),
+                                        'release_at' => $book->release_at?->toISOString(),
                                     ];
                                     // Include in purchaseItems so author earning is created now
                                     $purchaseItems[] = [
@@ -362,7 +360,7 @@ class AppStorePurchaseController extends Controller
                                     Log::info('IAP: preorder recorded — access deferred until release', [
                                         'user_id'    => $user->id,
                                         'book_id'    => $book->id,
-                                        'release_at' => $book->release_at->toISOString(),
+                                        'release_at' => $book->release_at?->toISOString(),
                                     ]);
                                 } else {
                                     $bookIdsToGrant[]   = $book->id;

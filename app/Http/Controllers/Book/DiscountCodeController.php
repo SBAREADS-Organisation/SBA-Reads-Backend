@@ -180,9 +180,7 @@ class DiscountCodeController extends Controller
                     ->exists();
 
                 // Preorder: book not yet released — record claim but defer library access
-                $isUnreleasedPreorder = $book->is_preorder
-                    && $book->release_at
-                    && $book->release_at->isFuture();
+                $isUnreleasedPreorder = $book->isUnreleasedPreorder();
 
                 if (! $alreadyOwned) {
                     if ($isUnreleasedPreorder) {
@@ -221,7 +219,7 @@ class DiscountCodeController extends Controller
                             'code'           => 200,
                             'granted'        => false,
                             'preordered'     => true,
-                            'release_at'     => $book->release_at->toISOString(),
+                            'release_at'     => $book->release_at?->toISOString(),
                             'final_price'    => 0.0,
                             'original_price' => $originalPrice,
                             'type'           => $code->type,
