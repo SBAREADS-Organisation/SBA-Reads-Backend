@@ -11,7 +11,7 @@ class PayoutRequest extends Model
     use HasUuids;
 
     protected $fillable = [
-        'user_id', 'amount', 'currency', 'status',
+        'user_id', 'amount', 'currency', 'status', 'transfer_id', 'hold_reason',
         'admin_note', 'processed_by', 'processed_at',
     ];
 

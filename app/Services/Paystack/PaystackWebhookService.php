@@ -39,6 +39,9 @@ class PaystackWebhookService
                 case 'transfer.success':
                     return $this->handleTransferSuccess($data);
                 case 'transfer.failed':
+                case 'transfer.reversed':
+                    // A reversed transfer bounced back from the bank: treat it like a failure so the
+                    // author's wallet gets the money back.
                     return $this->handleTransferFailed($data);
                 case 'subscription.create':
                     return $this->handleSubscriptionCreate($data);
@@ -156,15 +159,15 @@ class PaystackWebhookService
 
             $transferReference = $data['reference'] ?? null;
             if ($transferReference) {
-                $withdrawal = \App\Models\Withdrawal::where('reference', $transferReference)
-                    ->orWhere('provider_reference', $transferReference)
-                    ->first();
+                // (The withdrawals table has no provider_reference/completed_at columns: matching on them made
+                // every transfer webhook error, so Paystack's confirmations were never applied.)
+                $withdrawal = \App\Models\Withdrawal::where('reference', $transferReference)->first();
 
                 if ($withdrawal) {
                     $withdrawal->update([
-                        'status' => 'completed',
-                        'completed_at' => now(),
-                        'provider_response' => json_encode($data)
+                        'status' => 'succeeded',
+                        'processed_at' => now(),
+                        'payout_data' => $data,
                     ]);
 
                     $transaction = \App\Models\Transaction::where('reference', $withdrawal->reference)->first();
@@ -182,12 +185,7 @@ class PaystackWebhookService
                 }
             }
 
-            WebhookEvent::create([
-                'service' => 'paystack',
-                'event_type' => 'transfer.success',
-                'payload' => $data,
-                'processed' => true,
-            ]);
+            $this->recordEvent('transfer.success', $data);
 
             return true;
         });
@@ -204,16 +202,14 @@ class PaystackWebhookService
             // Find and update related withdrawal transaction
             $transferReference = $data['reference'] ?? null;
             if ($transferReference) {
-                $withdrawal = \App\Models\Withdrawal::where('reference', $transferReference)
-                    ->orWhere('provider_reference', $transferReference)
-                    ->first();
+                $withdrawal = \App\Models\Withdrawal::where('reference', $transferReference)->first();
 
                 if ($withdrawal) {
                     $withdrawal->update([
                         'status' => 'failed',
-                        'failed_at' => now(),
-                        'failure_reason' => $data['message'] ?? 'Transfer failed',
-                        'provider_response' => json_encode($data)
+                        'processed_at' => now(),
+                        'failure_reason' => $data['message'] ?? $data['reason'] ?? 'Transfer failed',
+                        'payout_data' => $data,
                     ]);
 
                     // Update related transaction if exists
@@ -235,7 +231,9 @@ class PaystackWebhookService
                         ->where('purpose_type', 'paystack_payout')
                         ->first();
                     if ($payoutTxn) {
-                        $payoutTxn->update(['status' => 'failed']);
+                        $payoutTxn->update(['status' => 'failed', 'meta_data' => array_merge((array) ($payoutTxn->meta_data ?? []), [
+                            'held' => null, 'error' => $data['message'] ?? $data['reason'] ?? $data['status'] ?? 'Transfer failed',
+                        ])]);
 
                         // Notify the author — their balance self-restores via the ledger
                         // model (failed transactions are excluded from alreadyPaidOut),
@@ -261,12 +259,7 @@ class PaystackWebhookService
                 }
             }
 
-            WebhookEvent::create([
-                'service' => 'paystack',
-                'event_type' => 'transfer.failed',
-                'payload' => $data,
-                'processed' => true,
-            ]);
+            $this->recordEvent('transfer.failed', $data);
 
             return true;
         });
@@ -303,12 +296,7 @@ class PaystackWebhookService
                 }
             }
 
-            WebhookEvent::create([
-                'service' => 'paystack',
-                'event_type' => 'subscription.create',
-                'payload' => $data,
-                'processed' => true,
-            ]);
+            $this->recordEvent('subscription.create', $data);
 
             return true;
         });
@@ -339,12 +327,7 @@ class PaystackWebhookService
                 }
             }
 
-            WebhookEvent::create([
-                'service' => 'paystack',
-                'event_type' => 'subscription.disable',
-                'payload' => $data,
-                'processed' => true,
-            ]);
+            $this->recordEvent('subscription.disable', $data);
 
             return true;
         });
@@ -767,5 +750,16 @@ class PaystackWebhookService
             Log::error('Error processing successful order: ' . $e->getMessage());
             throw $e;
         }
+    }
+
+    /**
+     * Keeps a record of a Paystack event in webhook_events. That table was built for Stripe (its key is
+     * stripe_event_id); writing columns it doesn't have failed and undid the whole event, so Paystack's
+     * transfer confirmations were never applied. The key is unique per event, so a resent event is fine.
+     */
+    private function recordEvent(string $event, array $data): void
+    {
+        $key = 'paystack:' . $event . ':' . ($data['id'] ?? $data['reference'] ?? $data['transfer_code'] ?? md5(json_encode($data)));
+        WebhookEvent::updateOrCreate(['stripe_event_id' => $key], ['type' => 'Paystack ' . $event, 'payload' => $data, 'status' => 'processed']);
     }
 }

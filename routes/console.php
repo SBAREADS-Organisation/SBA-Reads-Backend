@@ -46,6 +46,17 @@ Schedule::command('creators:membership-reminders')->dailyAt('09:15')->withoutOve
 Schedule::command('creators:charge-due')->hourly()->withoutOverlapping()
     ->onFailure(fn () => CreatorAlerts::send('The renewals and instalments job failed'));
 
+// Wallets: withdrawals that were waiting for the Paystack or Stripe balance go out as soon as it can pay them.
+Schedule::command('payouts:send-waiting')->everyTenMinutes()->withoutOverlapping()
+    ->onFailure(fn () => CreatorAlerts::send('The job that sends waiting withdrawals failed'));
+
+// Wallets: settle withdrawals still marked as on their way by asking Paystack directly (in case a notification was missed).
+Schedule::command('payouts:reconcile')->hourly()->withoutOverlapping()
+    ->onFailure(fn () => CreatorAlerts::send('The withdrawal check with Paystack failed'));
+
+// Apple and Google pay about a month after their fiscal month ends: remind the team to pay authors.
+Schedule::command('payouts:app-store-reminder')->monthlyOn(8, '09:00')->withoutOverlapping();
+
 // Wallets: every morning, check the Paystack balance covers what authors are owed.
 Schedule::command('wallet:check-balance')->dailyAt('07:00')->withoutOverlapping()
     ->onFailure(fn () => CreatorAlerts::send('The daily wallet balance check failed'));

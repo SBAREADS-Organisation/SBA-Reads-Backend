@@ -103,6 +103,23 @@ class PaystackTransferService
     }
 
     /**
+     * A transfer's current state, found by our own reference. Returns null when Paystack has no transfer
+     * with that reference (it was never created).
+     */
+    public function transferByReference(string $reference): ?array
+    {
+        $response = Http::withToken($this->secretKey)->get("{$this->baseUrl}/transfer/verify/" . rawurlencode($reference));
+        if ($response->status() === 404 || ($response->clientError() && str_contains(strtolower((string) $response->json('message')), 'not found'))) {
+            return null;
+        }
+        if (! $response->successful() || ! $response->json('status')) {
+            throw new \RuntimeException('Could not check the Paystack transfer: ' . ($response->json('message') ?? $response->status()));
+        }
+
+        return $response->json('data');
+    }
+
+    /**
      * Resolve the account name for a Nigerian bank account number.
      * Calls Paystack's /bank/resolve endpoint — used to auto-fill the account
      * name on the registration form so authors don't type it manually.

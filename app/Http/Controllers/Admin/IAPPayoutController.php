@@ -125,6 +125,13 @@ class IAPPayoutController extends Controller
                     $amountNGN   = (int) round($totalNGN * 100); // kobo
                     $rateUsed    = $totalUSD > 0 ? $totalNGN / $totalUSD : $this->safeRate('USD', 'NGN');
 
+                    // Check first: a short balance leaves these earnings waiting, to be paid by pressing Process again.
+                    if (! app(\App\Services\Payouts\NairaPayouts::class)->canPay($totalNGN)) {
+                        $results['skipped'][] = ['author_id' => $authorId, 'reason' => 'The Paystack balance is too low for ₦'
+                            . number_format($totalNGN, 2) . '. Top it up, then press Process again.'];
+                        continue;
+                    }
+
                     $transfer = $this->paystack->initiateTransfer(
                         $amountNGN,
                         $authorModel->paystack_recipient_code,
@@ -152,32 +159,34 @@ class IAPPayoutController extends Controller
                         continue;
                     }
 
-                    $stripe   = new StripeClient(config('services.stripe.secret'));
+                    $stripe      = app(\App\Services\Stripe\PlatformStripe::class);
                     $amountCents = (int) round($totalUSD * 100);
 
-                    $transfer = $stripe->transfers->create([
-                        'amount'      => $amountCents,
-                        'currency'    => 'usd',
-                        'destination' => $authorModel->kyc_account_id,
-                        'metadata'    => [
-                            'type'             => 'iap_batch_payout',
-                            'author_id'        => $authorId,
-                            'transaction_count'=> $txns->count(),
-                            'batch_ref'        => $transferRef,
-                        ],
-                    ]);
+                    if ($stripe->availableUsdCents() < $amountCents) {
+                        $results['skipped'][] = ['author_id' => $authorId, 'reason' => 'The available Stripe balance is too low for $'
+                            . number_format($totalUSD, 2) . '. Press Process again once it is.'];
+                        continue;
+                    }
+
+                    // The key makes a double press (or a retry) send this batch once.
+                    $transferId = $stripe->transfer($amountCents, $authorModel->kyc_account_id, [
+                        'type'              => 'iap_batch_payout',
+                        'author_id'         => $authorId,
+                        'transaction_count' => $txns->count(),
+                        'batch_ref'         => $transferRef,
+                    ], 'iap_batch_' . $authorId . '_' . md5($txns->pluck('id')->sort()->implode(',')));
 
                     $txns->each(fn ($t) => $t->update([
                         'status'            => 'succeeded',
-                        'payment_intent_id' => $transfer->id,
+                        'payment_intent_id' => $transferId,
                         'payout_data'       => json_encode([
-                            'transfer_id' => $transfer->id,
+                            'transfer_id' => $transferId,
                             'amount_usd'  => $totalUSD,
                             'batch_ref'   => $transferRef,
                         ]),
                     ]));
 
-                    $results['succeeded'][] = ['author_id' => $authorId, 'method' => 'stripe', 'amount_usd' => $totalUSD, 'transfer_id' => $transfer->id];
+                    $results['succeeded'][] = ['author_id' => $authorId, 'method' => 'stripe', 'amount_usd' => $totalUSD, 'transfer_id' => $transferId];
                 }
 
                 Log::info("IAP batch payout succeeded for author {$authorId}", [

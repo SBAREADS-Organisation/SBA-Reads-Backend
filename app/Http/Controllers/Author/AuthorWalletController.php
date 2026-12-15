@@ -7,6 +7,7 @@ use App\Models\PayoutRequest;
 use App\Models\Transaction;
 use App\Services\Paystack\CurrencyConversionService;
 use App\Services\Paystack\PaystackTransferService;
+use App\Services\Payouts\NairaPayouts;
 use App\Services\Stripe\StripeConnectService;
 use App\Services\Wallet\NairaWallet;
 use Illuminate\Http\JsonResponse;
@@ -308,48 +309,29 @@ class AuthorWalletController extends Controller
             'description'      => 'Withdrawal to ' . ($author->bank_name ?: 'your bank account'),
         ]);
 
-        try {
-            $amountKobo = (int) round($amountNGN * 100);
+        $outcome = app(NairaPayouts::class)->send($payout, $author->paystack_recipient_code);
+        $payout->refresh();
+        $data = [
+            'amount'        => $amountNGN,
+            'currency'      => 'NGN',
+            'reference'     => $payout->reference,
+            'transfer_code' => $payout->meta_data['transfer']['transfer_code'] ?? null,
+            'status'        => match ($outcome) {
+                NairaPayouts::FAILED => 'failed',
+                NairaPayouts::SENT, NairaPayouts::UNCONFIRMED => 'pending',
+                default => 'queued',
+            },
+        ];
 
-            $transfer = $this->paystack->initiateTransfer(
-                $amountKobo,
-                $author->paystack_recipient_code,
-                'Author royalty withdrawal',
-                $reference
-            );
-            $payout->update(['meta_data' => $transfer]);
-
-            return $this->success([
-                'amount'        => $amountNGN,
-                'currency'      => 'NGN',
-                'transfer_code' => $transfer['transfer_code'] ?? null,
-                'status'        => $transfer['status'] ?? 'pending',
-            ], 'Withdrawal initiated. Funds will arrive in your bank account within 1–3 business days.');
-        } catch (\Illuminate\Http\Client\ConnectionException $e) {
-            // We can't tell whether Paystack received it. Keep it pending (the balance stays reduced)
-            // until Paystack's webhook confirms or fails it; a failure gives the money back.
-            Log::error('Paystack withdrawal: no answer from Paystack', ['user_id' => $author->id, 'reference' => $reference, 'error' => $e->getMessage()]);
-
-            return $this->success([
-                'amount'    => $amountNGN,
-                'currency'  => 'NGN',
-                'reference' => $reference,
-                'status'    => 'pending',
-            ], 'Your withdrawal is being confirmed with the bank. If it does not go through, the money returns to your wallet automatically.');
-        } catch (\Throwable $e) {
-            // Paystack said no, so no money moved: give the balance back.
-            $payout->update(['status' => 'failed', 'meta_data' => ['error' => $e->getMessage()]]);
-            Log::error('Paystack withdrawal failed', ['user_id' => $author->id, 'error' => $e->getMessage()]);
-
-            $message = $e->getMessage();
-            if (stripos($message, 'balance') !== false && stripos($message, 'not enough') !== false) {
-                $message = 'Your withdrawal of ₦' . number_format($amountNGN, 2) . ' could not be sent right now — our payment account is temporarily low on funds. Your balance is safe and unchanged. Email support@sbareads.com and we will process it manually within 1 business day.';
-            } else {
-                $message = 'Withdrawal failed due to a payment processing error. Please try again. If the issue continues, contact support@sbareads.com.';
-            }
-
-            return $this->error($message, 422);
-        }
+        return match ($outcome) {
+            NairaPayouts::SENT => $this->success($data, 'Withdrawal sent. It usually reaches your bank within minutes, and at most 1–3 business days.'),
+            NairaPayouts::FAILED => $this->error('This withdrawal could not be sent, so your balance has not changed. Our team has been alerted '
+                . 'and will be in touch. Please also check your bank account details in Wallet → Payout method.', 422),
+            NairaPayouts::UNCONFIRMED => $this->success($data, 'Your withdrawal is being confirmed with the bank. If it does not go through, the money returns to your wallet automatically.'),
+            // Held for funds or awaiting approval: the author has nothing more to do.
+            default => $this->success($data, 'Your withdrawal of ₦' . number_format($amountNGN, 2) . ' is confirmed and will be sent to your bank shortly, '
+                . 'usually within 1 business day. We\'ll email you when it\'s on its way. You don\'t need to do anything.'),
+        };
         }); // end DB::transaction
     }
 

@@ -84,13 +84,27 @@ class PayoutRequestController extends Controller
             return $this->error($errorMsg, 422);
         }
 
+        // Authors with a ready Stripe account are paid straight away; otherwise the team reviews it.
+        $outcome = app(\App\Services\Payouts\DollarPayouts::class)->send($payoutRequest, alertTeam: false);
+        $payoutRequest->refresh();
+
+        if ($outcome === \App\Services\Payouts\DollarPayouts::SENT) {
+            return $this->success(['request' => $payoutRequest],
+                'Withdrawal sent to your Stripe account. Stripe pays it to your bank on your usual schedule, normally within 2–7 business days.');
+        }
+        if ($outcome === \App\Services\Payouts\DollarPayouts::HELD) {
+            return $this->success(['request' => $payoutRequest],
+                'Your withdrawal is confirmed and will be sent to your Stripe account shortly. We\'ll email you when it\'s on its way.');
+        }
+
         // Notify all admins by email
         try {
             $notice = new GenericAppNotification(
                 'New USD Payout Request — ' . $author->name,
                 "Author {$author->name} ({$author->email}) has requested a USD payout of \${$amount}.\n\n" .
                 "Request ID: {$payoutRequest->id}\n" .
-                "Available balance: \${$available}\n\n" .
+                "Available balance: \${$available}\n" .
+                'Why it needs you: ' . ($payoutRequest->admin_note ?: 'review') . "\n\n" .
                 "Log in to the admin panel to review and process this request."
             );
             $inbox = config('services.admin_requests.notify_email');
