@@ -105,6 +105,7 @@ class AuthorWalletController extends Controller
                 'stripe_account_id'=> $author->kyc_account_id,
                 'can_withdraw'     => $availableAmount > 0,
                 'withdraw_note'    => $withdrawNote,
+                'weekly_payout'    => $this->weeklyPayoutInfo($author),
             ], 'Wallet balance retrieved.');
         }
 
@@ -195,6 +196,7 @@ class AuthorWalletController extends Controller
                 'stripe_wallet'        => $stripeWallet,
                 'can_withdraw'         => $canWithdraw,
                 'withdraw_note'        => $withdrawNote,
+                'weekly_payout'        => $this->weeklyPayoutInfo($author),
                 // USD earnings summary for authors without a Stripe connected account,
                 // enabling them to submit a manual payout request via the app.
                 'usd_earnings'         => $lifetimeUSD > 0 ? [
@@ -291,23 +293,7 @@ class AuthorWalletController extends Controller
             );
         }
 
-        // Record the payout BEFORE sending money, so the balance always goes down by what was sent
-        // and a withdrawal can never be paid twice. (purpose_id is required by the transactions table.)
-        $reference = 'sbawd_' . Str::lower(Str::random(24));
-        $payout = Transaction::create([
-            'id'               => (string) Str::uuid(),
-            'user_id'          => $author->id,
-            'reference'        => $reference,
-            'status'           => 'pending',
-            'currency'         => 'NGN',
-            'amount'           => $amountNGN,
-            'type'             => 'payout',
-            'direction'        => 'debit',
-            'payment_provider' => 'paystack',
-            'purpose_type'     => 'paystack_payout',
-            'purpose_id'       => (string) $author->id,
-            'description'      => 'Withdrawal to ' . ($author->bank_name ?: 'your bank account'),
-        ]);
+        $payout = NairaPayouts::record($author, $amountNGN, 'Withdrawal to ' . ($author->bank_name ?: 'your bank account'));
 
         $outcome = app(NairaPayouts::class)->send($payout, $author->paystack_recipient_code);
         $payout->refresh();
@@ -335,7 +321,39 @@ class AuthorWalletController extends Controller
         }); // end DB::transaction
     }
 
+    /** Switches the author's weekly automatic payout on or off. */
+    public function setWeeklyPayout(Request $request): JsonResponse
+    {
+        $validated = $request->validate(['enabled' => 'required|boolean']);
+        $author = $request->user();
+        $author->forceFill(['weekly_payout' => (bool) $validated['enabled']])->save();
+
+        return $this->success(['weekly_payout' => $this->weeklyPayoutInfo($author->fresh())],
+            $validated['enabled'] ? 'Weekly payouts are on. Your available balance will be sent to your bank every Monday.'
+                : 'Weekly payouts are off. You can withdraw whenever you like.');
+    }
+
     // ── Helpers ──────────────────────────────────────────────────────────────
+
+    /** What the wallet shows about the weekly automatic payout. */
+    private function weeklyPayoutInfo($author): array
+    {
+        $on = config('payments.weekly_payout.enabled') && ($author->weekly_payout ?? true);
+        $lagos = now()->setTimezone('Africa/Lagos');
+        $next = $lagos->isMonday() && $lagos->hour < 9 ? $lagos->copy()->setTime(9, 0) : $lagos->copy()->next('Monday')->setTime(9, 0);
+
+        return [
+            'available'    => (bool) config('payments.weekly_payout.enabled'),
+            'enabled'      => (bool) $on,
+            'next_at'      => $on ? $next->toIso8601String() : null,
+            'minimum_ngn'  => (float) config('payments.weekly_payout.min_ngn'),
+            'minimum_usd'  => (float) config('payments.weekly_payout.min_usd'),
+            'note'         => $on
+                ? 'Your available balance is sent to your bank automatically every Monday (minimum ₦'
+                    . number_format((float) config('payments.weekly_payout.min_ngn')) . ' / $' . number_format((float) config('payments.weekly_payout.min_usd')) . ').'
+                : 'Weekly payouts are off. Withdraw whenever you like.',
+        ];
+    }
 
     /** When withdrawals reopen after a bank account change, or null if they're open. */
     private function bankChangeHold($author): ?\Illuminate\Support\Carbon

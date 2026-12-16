@@ -405,5 +405,89 @@ class AuthorPayoutsTest extends TestCase
         $this->assertStringContainsString('payouts:send-waiting', $scheduled);
         $this->assertStringContainsString('payouts:app-store-reminder', $scheduled);
         $this->assertStringContainsString('payouts:reconcile', $scheduled);
+        $this->assertStringContainsString('payouts:weekly', $scheduled);
+    }
+
+    // ── Weekly automatic payouts (like Selar) ─────────────────────────
+
+    #[Test]
+    public function every_monday_the_available_naira_balance_is_paid_out_automatically(): void
+    {
+        $this->earn(42500.50);
+        $other = User::factory()->create(['paystack_recipient_code' => 'RCP_off', 'weekly_payout' => false]);
+        Transaction::create(['id' => (string) Str::uuid(), 'user_id' => $other->id, 'reference' => uniqid('e_'), 'status' => 'succeeded', 'currency' => 'NGN',
+            'amount' => 9000, 'payment_provider' => 'app', 'description' => 'Sale', 'type' => 'payout', 'direction' => 'credit',
+            'purpose_type' => 'creator_sale', 'purpose_id' => 1])->forceFill(['created_at' => now()->subDays(10)])->save();
+        $this->mock(PlatformStripe::class);
+        $paystack = $this->mock(PaystackTransferService::class);
+        $paystack->shouldReceive('nairaBalance')->andReturn(500000.0);
+        $paystack->shouldReceive('initiateTransfer')->once()->with(4250050, 'RCP_author', \Mockery::any(), \Mockery::type('string'))->andReturn(['status' => 'pending']);
+
+        $this->artisan('payouts:weekly')->expectsOutputToContain('1 naira (₦42,500.50)')->assertSuccessful();
+
+        $payout = $this->payout();
+        $this->assertSame('pending', $payout->status);
+        $this->assertTrue($payout->meta_data['weekly']);
+        $this->assertEquals(0, $this->available());
+        Mail::assertQueued(GenericAppNotification::class, fn ($m) => $m->hasTo($this->author->email) && str_contains($m->title, 'weekly SBA Reads payout'));
+
+        // Running again in the same week sends nothing more (the first is still on its way).
+        $this->earn(5000);
+        $this->artisan('payouts:weekly')->expectsOutputToContain('0 naira')->assertSuccessful();
+    }
+
+    #[Test]
+    public function weekly_payouts_skip_small_balances_new_bank_accounts_and_wait_when_paystack_is_short(): void
+    {
+        $this->mock(PlatformStripe::class);
+        $paystack = $this->mock(PaystackTransferService::class);
+        $paystack->shouldReceive('nairaBalance')->andReturn(100.0);
+        $paystack->shouldNotReceive('initiateTransfer');
+
+        $this->earn(800); // below the ₦1,000 minimum
+        $this->artisan('payouts:weekly')->expectsOutputToContain('0 naira')->assertSuccessful();
+
+        $this->earn(20000);
+        $this->author->forceFill(['payout_hold_until' => now()->addDay()])->save();
+        $this->artisan('payouts:weekly')->expectsOutputToContain('0 naira')->assertSuccessful();
+
+        $this->author->forceFill(['payout_hold_until' => null])->save();
+        $this->artisan('payouts:weekly')->expectsOutputToContain('1 naira (₦20,800.00)')->assertSuccessful();
+        $this->assertSame('awaiting_funds', $this->payout()->meta_data['held']);
+        $this->alerted('waiting for the Paystack balance');
+    }
+
+    #[Test]
+    public function every_monday_the_dollar_balance_is_paid_from_the_authors_stripe_account(): void
+    {
+        $this->author->forceFill(['kyc_account_id' => 'acct_author', 'paystack_recipient_code' => null])->save();
+        $stripe = $this->mock(PlatformStripe::class);
+        $stripe->shouldReceive('canReceivePayouts')->with('acct_author')->andReturn(true);
+        $stripe->shouldReceive('accountAvailableUsdCents')->with('acct_author')->andReturn(15075);
+        $stripe->shouldReceive('payoutToBank')->once()->with('acct_author', 15075, \Mockery::pattern('/^weekly_payout_acct_author_\d{4}-\d{2}$/'))
+            ->andReturn(['id' => 'po_1', 'amount' => 15075, 'currency' => 'usd', 'status' => 'pending', 'destination' => 'ba_1', 'type' => 'bank_account',
+                'arrival_date' => now()->addDays(3)->timestamp, 'created' => now()->timestamp]);
+
+        $this->artisan('payouts:weekly')->expectsOutputToContain('1 dollar ($150.75)')->assertSuccessful();
+
+        $this->assertDatabaseHas('stripe_payouts', ['stripe_payout_id' => 'po_1', 'user_id' => $this->author->id]);
+        Mail::assertQueued(GenericAppNotification::class, fn ($m) => $m->hasTo($this->author->email) && str_contains($m->body, '$150.75'));
+    }
+
+    #[Test]
+    public function an_author_can_switch_weekly_payouts_off_and_the_wallet_shows_it(): void
+    {
+        $this->mock(PaystackTransferService::class);
+        Sanctum::actingAs($this->author);
+        $this->getJson('/api/author/wallet/balance')->assertOk()->assertJsonPath('data.weekly_payout.enabled', true)
+            ->assertJsonPath('data.weekly_payout.minimum_ngn', 1000);
+
+        $this->postJson('/api/author/wallet/weekly-payout', ['enabled' => false])->assertOk()->assertJsonPath('data.weekly_payout.enabled', false);
+        $this->assertFalse($this->author->fresh()->weekly_payout);
+        $this->getJson('/api/author/wallet/balance')->assertJsonPath('data.weekly_payout.next_at', null);
+
+        $this->earn(30000);
+        $this->mock(PlatformStripe::class);
+        $this->artisan('payouts:weekly')->expectsOutputToContain('0 naira')->assertSuccessful();
     }
 }

@@ -63,6 +63,29 @@ class NairaPayouts
     }
 
     /**
+     * Records a withdrawal BEFORE sending money, so the balance always goes down by what was sent and a
+     * withdrawal can never be paid twice. (purpose_id is required by the transactions table.)
+     */
+    public static function record(User $author, float $amount, string $description, array $meta = []): Transaction
+    {
+        return Transaction::create([
+            'id' => (string) Str::uuid(),
+            'user_id' => $author->id,
+            'reference' => 'sbawd_' . Str::lower(Str::random(24)),
+            'status' => 'pending',
+            'currency' => 'NGN',
+            'amount' => $amount,
+            'type' => 'payout',
+            'direction' => 'debit',
+            'payment_provider' => 'paystack',
+            'purpose_type' => 'paystack_payout',
+            'purpose_id' => (string) $author->id,
+            'description' => $description,
+            'meta_data' => $meta ?: null,
+        ]);
+    }
+
+    /**
      * Sends a pending paystack_payout transaction. The recipient is the bank account the author had when
      * they asked, kept with the payout, so a later bank change can't redirect money already asked for.
      */

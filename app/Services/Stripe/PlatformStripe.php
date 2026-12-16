@@ -40,4 +40,22 @@ class PlatformStripe
             'metadata' => $metadata,
         ], ['idempotency_key' => $idempotencyKey])->id;
     }
+
+    /** The available US dollar balance in an author's own Stripe account, in cents. */
+    public function accountAvailableUsdCents(string $accountId): int
+    {
+        $balance = $this->client()->balance->retrieve([], ['stripe_account' => $accountId]);
+
+        return (int) collect($balance->available ?? [])->firstWhere('currency', 'usd')?->amount;
+    }
+
+    /** Pays an author's Stripe balance out to their bank; returns the Stripe payout as an array. */
+    public function payoutToBank(string $accountId, int $cents, string $idempotencyKey): array
+    {
+        return $this->client()->payouts->create([
+            'amount' => $cents,
+            'currency' => 'usd',
+            'description' => 'SBA Reads weekly payout',
+        ], ['stripe_account' => $accountId, 'idempotency_key' => $idempotencyKey])->toArray();
+    }
 }

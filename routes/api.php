@@ -201,6 +201,7 @@ Route::middleware(['auth:sanctum', 'role:author'])->prefix('author/wallet')->gro
     Route::get('payout-info',        [\App\Http\Controllers\Author\NGNBankAccountController::class, 'payoutInfo']);
     Route::post('switch-stripe',     [\App\Http\Controllers\Author\NGNBankAccountController::class, 'switchToStripe']);
     Route::post('paystack-withdraw', [\App\Http\Controllers\Author\AuthorWalletController::class,   'paystackWithdraw']);
+    Route::post('weekly-payout',     [\App\Http\Controllers\Author\AuthorWalletController::class,   'setWeeklyPayout']);
 
     // Manual USD payout requests (for Paystack-only authors with USD earnings)
     Route::get('payout-requests',    [\App\Http\Controllers\Author\PayoutRequestController::class, 'index']);

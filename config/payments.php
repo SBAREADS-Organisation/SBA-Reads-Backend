@@ -28,4 +28,12 @@ return [
         'enabled' => filter_var(env('USD_AUTO_PAYOUT', true), FILTER_VALIDATE_BOOLEAN),
         'max_amount' => (float) env('USD_AUTO_PAYOUT_MAX', 1000),
     ],
+
+    // Every Monday morning, each author's available balance is paid to their bank automatically
+    // (like Selar), unless they switched it off. They can still withdraw any time in between.
+    'weekly_payout' => [
+        'enabled' => filter_var(env('WEEKLY_PAYOUT', true), FILTER_VALIDATE_BOOLEAN),
+        'min_ngn' => (float) env('WEEKLY_PAYOUT_MIN_NGN', 1000),
+        'min_usd' => (float) env('WEEKLY_PAYOUT_MIN_USD', 10),
+    ],
 ];

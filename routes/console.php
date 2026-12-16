@@ -50,6 +50,10 @@ Schedule::command('creators:charge-due')->hourly()->withoutOverlapping()
 Schedule::command('payouts:send-waiting')->everyTenMinutes()->withoutOverlapping()
     ->onFailure(fn () => CreatorAlerts::send('The job that sends waiting withdrawals failed'));
 
+// Wallets: every Monday at 9am Lagos time, pay each author's available balance to their bank (unless they switched it off).
+Schedule::command('payouts:weekly')->weeklyOn(1, '08:00')->withoutOverlapping()
+    ->onFailure(fn () => CreatorAlerts::send('The weekly author payout run failed'));
+
 // Wallets: settle withdrawals still marked as on their way by asking Paystack directly (in case a notification was missed).
 Schedule::command('payouts:reconcile')->hourly()->withoutOverlapping()
     ->onFailure(fn () => CreatorAlerts::send('The withdrawal check with Paystack failed'));

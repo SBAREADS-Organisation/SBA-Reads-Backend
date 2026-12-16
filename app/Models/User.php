@@ -69,6 +69,7 @@ class User extends Authenticatable
         'wallet_balance',
         'date_of_birth',
         'referred_by_code',
+        'weekly_payout',
     ];
 
     /**
@@ -104,6 +105,7 @@ class User extends Authenticatable
             'kyc_metadata' => 'array',
             'mfa_recovery_codes' => 'array',
             'ai_reviewed_at' => 'datetime',
+            'weekly_payout' => 'boolean',
         ];
     }
 
