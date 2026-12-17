@@ -181,6 +181,7 @@ class PaystackWebhookService
                         ->first();
                     if ($payoutTxn) {
                         $payoutTxn->update(['status' => 'succeeded']);
+                        $this->settleDollarRequest($payoutTxn, true);
                     }
                 }
             }
@@ -234,6 +235,7 @@ class PaystackWebhookService
                         $payoutTxn->update(['status' => 'failed', 'meta_data' => array_merge((array) ($payoutTxn->meta_data ?? []), [
                             'held' => null, 'error' => $data['message'] ?? $data['reason'] ?? $data['status'] ?? 'Transfer failed',
                         ])]);
+                        $this->settleDollarRequest($payoutTxn, false);
 
                         // Notify the author — their balance self-restores via the ledger
                         // model (failed transactions are excluded from alreadyPaidOut),
@@ -757,6 +759,19 @@ class PaystackWebhookService
      * stripe_event_id); writing columns it doesn't have failed and undid the whole event, so Paystack's
      * transfer confirmations were never applied. The key is unique per event, so a resent event is fine.
      */
+    /** Dollar earnings paid in naira: mark the author's dollar request paid, or give the dollars back. */
+    private function settleDollarRequest(Transaction $payout, bool $succeeded): void
+    {
+        $requestId = ((array) ($payout->meta_data ?? []))['usd_request_id'] ?? null;
+        $request = $requestId ? \App\Models\PayoutRequest::find($requestId) : null;
+        if (! $request || in_array($request->status, ['completed', 'rejected'], true)) {
+            return;
+        }
+        $request->update($succeeded
+            ? ['status' => 'completed', 'processed_at' => now()]
+            : ['status' => 'rejected', 'processed_at' => now(), 'admin_note' => trim(($request->admin_note ?? '') . ' The bank returned it, so the dollars are back in the author\'s balance.')]);
+    }
+
     private function recordEvent(string $event, array $data): void
     {
         $key = 'paystack:' . $event . ':' . ($data['id'] ?? $data['reference'] ?? $data['transfer_code'] ?? md5(json_encode($data)));

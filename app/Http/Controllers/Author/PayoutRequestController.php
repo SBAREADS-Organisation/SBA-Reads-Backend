@@ -39,18 +39,9 @@ class PayoutRequestController extends Controller
         $available     = 0.0;
 
         DB::transaction(function () use ($author, $amount, &$errorMsg, &$payoutRequest, &$available) {
-            // Lock the author row so two simultaneous requests cannot both pass
-            // the active-request check before either has committed its insert.
+            // Lock the author row so two simultaneous requests cannot both pass the balance check.
+            // (More than one request may be open: each one is already taken off the available balance.)
             \App\Models\User::lockForUpdate()->findOrFail($author->id);
-
-            $hasActive = PayoutRequest::where('user_id', $author->id)
-                ->whereIn('status', ['pending', 'processing'])
-                ->exists();
-
-            if ($hasActive) {
-                $errorMsg = 'You already have a payout request in progress. Please wait for it to be processed before submitting a new one.';
-                return;
-            }
 
             // Exclude IAP earnings — those are handled by IAPPayoutController and already
             // converted + paid via Paystack. Including them would allow double-payment.
@@ -85,8 +76,24 @@ class PayoutRequestController extends Controller
         }
 
         // Authors with a ready Stripe account are paid straight away; otherwise the team reviews it.
-        $outcome = app(\App\Services\Payouts\DollarPayouts::class)->send($payoutRequest, alertTeam: false);
+        $dollars = app(\App\Services\Payouts\DollarPayouts::class);
+        $outcome = $dollars->send($payoutRequest, alertTeam: false);
         $payoutRequest->refresh();
+
+        if ($outcome === \App\Services\Payouts\DollarPayouts::NAIRA) {
+            $n = $dollars->lastNaira;
+            $naira = '₦' . number_format($n['naira'], 2);
+            $rate = '₦' . number_format($n['rate'], 2);
+
+            return $this->success(['request' => $payoutRequest, 'naira' => $n], $n['sent']
+                ? "Withdrawal sent: {$naira} (\$" . number_format($amount, 2) . " at {$rate} per \$1) is on its way to your bank. It usually arrives within minutes."
+                : "Your withdrawal is confirmed: {$naira} (\$" . number_format($amount, 2) . " at {$rate} per \$1) will be sent to your bank shortly, "
+                    . 'usually within 1 business day. We\'ll email you when it\'s on its way.');
+        }
+        if ($outcome === \App\Services\Payouts\DollarPayouts::FAILED) {
+            return $this->error('This withdrawal could not be sent, so your balance has not changed. Our team has been alerted. '
+                . 'Please also check your bank account details in Wallet → Payout method.', 422);
+        }
 
         if ($outcome === \App\Services\Payouts\DollarPayouts::SENT) {
             return $this->success(['request' => $payoutRequest],

@@ -344,6 +344,7 @@ class AuthorPayoutsTest extends TestCase
     public function a_dollar_withdrawal_the_team_must_check_still_reaches_the_team(): void
     {
         $this->dollarAuthor(5000);
+        $this->author->forceFill(['paystack_recipient_code' => null])->save(); // no naira bank to pay into either
         $stripe = $this->mock(PlatformStripe::class);
         $stripe->shouldReceive('canReceivePayouts')->andReturn(false);
         $stripe->shouldNotReceive('transfer');
@@ -356,6 +357,60 @@ class AuthorPayoutsTest extends TestCase
         PayoutRequest::query()->delete();
         $this->postJson('/api/author/wallet/payout-requests', ['amount' => 1500])->assertOk();
         $this->assertStringContainsString('Above the automatic limit', PayoutRequest::firstOrFail()->admin_note);
+    }
+
+    #[Test]
+    public function dollar_earnings_of_an_author_with_a_nigerian_bank_are_paid_in_naira_even_with_a_request_already_open(): void
+    {
+        // The CEO's case: $31.50 earned, $13 already requested, then $18 more: it was refused before.
+        $this->earn(31.50, 'USD', 'stripe_card');
+        $this->earn(20000); // naira earnings, which must not be touched
+        $this->mock(PlatformStripe::class);
+        $fx = $this->mock(\App\Services\Paystack\CurrencyConversionService::class);
+        $fx->shouldReceive('getExchangeRate')->with('USD', 'NGN')->andReturn(1500.0);
+        $paystack = $this->mock(PaystackTransferService::class);
+        $paystack->shouldReceive('nairaBalance')->andReturn(900000.0);
+        $paystack->shouldReceive('initiateTransfer')->once()->with(1950000, 'RCP_author', \Mockery::any(), \Mockery::type('string'))->andReturn(['status' => 'pending']);
+        $paystack->shouldReceive('initiateTransfer')->once()->with(2700000, 'RCP_author', \Mockery::any(), \Mockery::type('string'))->andReturn(['status' => 'pending']);
+        Sanctum::actingAs($this->author);
+
+        $this->postJson('/api/author/wallet/payout-requests', ['amount' => 13])->assertOk();
+        $this->postJson('/api/author/wallet/payout-requests', ['amount' => 18])->assertOk()
+            ->assertJsonPath('message', 'Withdrawal sent: ₦27,000.00 ($18.00 at ₦1,500.00 per $1) is on its way to your bank. It usually arrives within minutes.');
+
+        $this->assertSame(['processing', 'processing'], PayoutRequest::orderBy('id')->pluck('status')->all());
+        $this->assertEquals(20000, $this->available()); // the naira wallet is untouched
+        $this->getJson('/api/author/wallet/balance')->assertJsonPath('data.usd_earnings.available', 0.5);
+        // Asking for more than is left is still refused.
+        $this->postJson('/api/author/wallet/payout-requests', ['amount' => 1])->assertStatus(422);
+
+        // Paystack confirms one; the bank returns the other, so its dollars come back.
+        [$first, $second] = Transaction::where('purpose_type', 'paystack_payout')->orderBy('amount')->get()->all();
+        app(PaystackWebhookService::class)->handleWebhook(['event' => 'transfer.success', 'data' => ['reference' => $first->reference]]);
+        app(PaystackWebhookService::class)->handleWebhook(['event' => 'transfer.reversed', 'data' => ['reference' => $second->reference]]);
+
+        $this->assertSame(['completed', 'rejected'], PayoutRequest::orderBy('id')->pluck('status')->all());
+        $this->getJson('/api/author/wallet/balance')->assertJsonPath('data.usd_earnings.available', 18.5);
+        $this->assertEquals(20000, $this->available());
+    }
+
+    #[Test]
+    public function requests_waiting_for_the_team_can_be_paid_in_naira_after_the_upgrade(): void
+    {
+        $this->earn(40, 'USD', 'stripe_card');
+        $old = PayoutRequest::create(['user_id' => $this->author->id, 'amount' => 13, 'currency' => 'USD', 'status' => 'pending']);
+        $this->mock(PlatformStripe::class);
+        $fx = $this->mock(\App\Services\Paystack\CurrencyConversionService::class);
+        $fx->shouldReceive('getExchangeRate')->andReturn(1500.0);
+        $paystack = $this->mock(PaystackTransferService::class);
+        $paystack->shouldReceive('nairaBalance')->andReturn(900000.0);
+        $paystack->shouldReceive('initiateTransfer')->once()->with(1950000, 'RCP_author', \Mockery::any(), \Mockery::any())->andReturn(['status' => 'pending']);
+
+        $this->artisan('payouts:send-waiting')->assertSuccessful(); // not without the option
+        $this->assertSame('pending', $old->fresh()->status);
+
+        $this->artisan('payouts:send-waiting --include-review')->expectsOutputToContain('Paid 1 dollar request(s)')->assertSuccessful();
+        $this->assertSame('processing', $old->fresh()->status);
     }
 
     // ── Apple and Google ──────────────────────────────────────────────

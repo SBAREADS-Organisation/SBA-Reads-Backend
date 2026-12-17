@@ -5,6 +5,7 @@ namespace App\Services\Payouts;
 use App\Mail\Generic\GenericAppNotification;
 use App\Models\PayoutRequest;
 use App\Services\Creators\CreatorAlerts;
+use App\Services\Paystack\CurrencyConversionService;
 use App\Services\Stripe\PlatformStripe;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
@@ -22,6 +23,8 @@ class DollarPayouts
     public const SENT = 'sent';
     public const HELD = 'held';
     public const REVIEW = 'review';
+    public const NAIRA = 'naira';   // paid to the author's Nigerian bank in naira
+    public const FAILED = 'failed'; // the naira payout was refused; nothing was paid
 
     private bool $alertTeam = true;
 
@@ -43,12 +46,13 @@ class DollarPayouts
             return $this->review($request, 'Above the automatic limit of $' . number_format((float) config('payments.usd_auto_payout.max_amount'), 2) . '.');
         }
         if (empty($author?->kyc_account_id)) {
-            return $this->review($request, 'The author has no Stripe account to pay into.');
+            return $this->payInNaira($request) ?? $this->review($request, 'The author has no Stripe account to pay into.');
         }
 
         try {
             if (! $this->stripe->canReceivePayouts($author->kyc_account_id)) {
-                return $this->review($request, 'The author\'s Stripe account can\'t receive payouts yet (verification not finished).');
+                return $this->payInNaira($request)
+                    ?? $this->review($request, 'The author\'s Stripe account can\'t receive payouts yet (verification not finished).');
             }
             $cents = (int) round($amount * 100);
             if ($this->stripe->availableUsdCents() < $cents) {
@@ -79,6 +83,56 @@ class DollarPayouts
 
         return self::SENT;
     }
+
+    /**
+     * Pays dollar earnings to the author's Nigerian bank in naira, at today's rate (as Selar does, and as
+     * App Store earnings are paid). Returns null when the author has no naira bank account, or the rate
+     * can't be fetched, so the team reviews it instead.
+     *
+     * The naira payout goes through NairaPayouts, so a short Paystack balance makes it wait, not fail.
+     * It is marked usd_request_id: it comes out of the dollar balance, not the naira wallet.
+     */
+    private function payInNaira(PayoutRequest $request): ?string
+    {
+        $author = $request->user;
+        if (! config('payments.usd_auto_payout.naira_conversion') || empty($author?->paystack_recipient_code)) {
+            return null;
+        }
+        try {
+            $rate = (float) app(CurrencyConversionService::class)->getExchangeRate('USD', 'NGN');
+        } catch (\Throwable $e) {
+            Log::warning('Dollar withdrawal: no exchange rate, so the team reviews it: ' . $e->getMessage());
+
+            return null;
+        }
+        if ($rate <= 0) {
+            return null;
+        }
+
+        $usd = (float) $request->amount;
+        $naira = round($usd * $rate, 2);
+        $payout = NairaPayouts::record($author, $naira,
+            'Dollar earnings ($' . number_format($usd, 2) . ') to ' . ($author->bank_name ?: 'your bank account'),
+            ['usd_request_id' => $request->id, 'usd_amount' => $usd, 'rate' => $rate]);
+        $request->update([
+            'status' => 'processing', 'hold_reason' => null,
+            'admin_note' => 'Paid in naira automatically: ₦' . number_format($naira, 2) . ' at ₦' . number_format($rate, 2) . ' per $1 (' . $payout->reference . ').',
+        ]);
+
+        $outcome = app(NairaPayouts::class)->send($payout, $author->paystack_recipient_code);
+        if ($outcome === NairaPayouts::FAILED) {
+            $request->update(['status' => 'rejected', 'processed_at' => now(),
+                'admin_note' => 'Paystack refused the naira payout, so the dollars are back in the author\'s balance.']);
+
+            return self::FAILED;
+        }
+        $this->lastNaira = ['naira' => $naira, 'rate' => $rate, 'sent' => in_array($outcome, [NairaPayouts::SENT, NairaPayouts::UNCONFIRMED], true)];
+
+        return self::NAIRA;
+    }
+
+    /** What the last naira payout was, for the author's message. */
+    public ?array $lastNaira = null;
 
     private function hold(PayoutRequest $request): string
     {

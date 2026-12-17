@@ -27,6 +27,8 @@ return [
     'usd_auto_payout' => [
         'enabled' => filter_var(env('USD_AUTO_PAYOUT', true), FILTER_VALIDATE_BOOLEAN),
         'max_amount' => (float) env('USD_AUTO_PAYOUT_MAX', 1000),
+        // Authors without a ready Stripe account but with a Nigerian bank are paid in naira at today's rate.
+        'naira_conversion' => filter_var(env('USD_PAYOUT_IN_NAIRA', true), FILTER_VALIDATE_BOOLEAN),
     ],
 
     // Every Monday morning, each author's available balance is paid to their bank automatically

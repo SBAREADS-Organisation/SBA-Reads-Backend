@@ -16,7 +16,7 @@ use Illuminate\Support\Facades\DB;
  */
 class SendWaitingPayouts extends Command
 {
-    protected $signature = 'payouts:send-waiting';
+    protected $signature = 'payouts:send-waiting {--include-review : Also retry dollar requests waiting for the team}';
 
     protected $description = 'Send author withdrawals that were waiting for the Paystack or Stripe balance.';
 
@@ -61,7 +61,27 @@ class SendWaitingPayouts extends Command
             }
         }
 
-        $this->info("Sent {$sentNaira} naira and {$sentDollars} dollar withdrawal(s) that were waiting.");
+        // Run once by hand after an upgrade: dollar requests waiting for the team are tried again, so those
+        // that can now be paid automatically (for example in naira) are; the rest stay with the team.
+        $reviewed = 0;
+        if ($this->option('include-review')) {
+            $open = PayoutRequest::where('status', 'pending')->where(fn ($q) => $q->whereNull('hold_reason')->orWhere('hold_reason', 'review'))
+                ->orderBy('created_at')->pluck('id');
+            foreach ($open as $id) {
+                $outcome = DB::transaction(function () use ($id, $dollars) {
+                    $request = PayoutRequest::lockForUpdate()->find($id);
+
+                    return $request && $request->status === 'pending' && in_array($request->hold_reason, [null, 'review'], true)
+                        ? $dollars->send($request, alertTeam: false) : 'skip';
+                });
+                if (in_array($outcome, [DollarPayouts::SENT, DollarPayouts::NAIRA], true)) {
+                    $reviewed++;
+                }
+            }
+        }
+
+        $this->info("Sent {$sentNaira} naira and {$sentDollars} dollar withdrawal(s) that were waiting."
+            . ($this->option('include-review') ? " Paid {$reviewed} dollar request(s) that were waiting for the team." : ''));
 
         return self::SUCCESS;
     }

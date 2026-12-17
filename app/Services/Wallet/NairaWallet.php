@@ -49,11 +49,7 @@ class NairaWallet
         $cleared = (float) $earnings()->where('created_at', '<=', $clearedBefore)->sum('amount');
         $oldestPending = $earnings()->where('created_at', '>', $clearedBefore)->min('created_at');
 
-        $paidOut = (float) self::naira($userId)->whereIn('status', ['succeeded', 'pending'])
-            ->where(fn ($q) => $q
-                ->where(fn ($w) => $w->where('direction', 'debit')->where('purpose_type', 'paystack_payout'))
-                ->orWhere(fn ($a) => self::autoPayout($a)))
-            ->sum('amount');
+        $paidOut = (float) self::paidOut(self::naira($userId))->sum('amount');
 
         return [
             'earned' => round($earned, 2),
@@ -69,13 +65,22 @@ class NairaWallet
     public static function totalOwed(): float
     {
         $earned = (float) self::earnings(Transaction::whereRaw("UPPER(currency) = 'NGN'"))->sum('amount');
-        $paidOut = (float) Transaction::whereRaw("UPPER(currency) = 'NGN'")->whereIn('status', ['succeeded', 'pending'])
-            ->where(fn ($q) => $q
-                ->where(fn ($w) => $w->where('direction', 'debit')->where('purpose_type', 'paystack_payout'))
-                ->orWhere(fn ($a) => self::autoPayout($a)))
-            ->sum('amount');
+        $paidOut = (float) self::paidOut(Transaction::whereRaw("UPPER(currency) = 'NGN'"))->sum('amount');
 
         return round(max(0, $earned - $paidOut), 2);
+    }
+
+    /**
+     * Naira sent to authors' banks out of their naira earnings. Dollar earnings paid out in naira (marked
+     * usd_request_id) come out of the dollar balance instead, so they don't count here.
+     */
+    private static function paidOut(Builder $q): Builder
+    {
+        return $q->whereIn('status', ['succeeded', 'pending'])
+            ->where(fn ($q) => $q
+                ->where(fn ($w) => $w->where('direction', 'debit')->where('purpose_type', 'paystack_payout')
+                    ->whereRaw("coalesce(meta_data->>'usd_request_id', '') = ''"))
+                ->orWhere(fn ($a) => self::autoPayout($a)));
     }
 
     /** The kinds of credit that are money owed to an author (not a buyer's own payment). */
