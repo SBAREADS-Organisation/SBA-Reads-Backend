@@ -395,6 +395,33 @@ class AuthorPayoutsTest extends TestCase
     }
 
     #[Test]
+    public function dollars_wait_out_the_pause_after_a_bank_account_change(): void
+    {
+        $this->earn(30, 'USD', 'stripe_card');
+        $this->author->forceFill(['payout_hold_until' => now()->addHours(48)])->save();
+        $this->mock(PlatformStripe::class);
+        $fx = $this->mock(\App\Services\Paystack\CurrencyConversionService::class);
+        $fx->shouldReceive('getExchangeRate')->andReturn(1500.0);
+        $paystack = $this->mock(PaystackTransferService::class);
+        $paystack->shouldReceive('nairaBalance')->andReturn(900000.0);
+        $paystack->shouldNotReceive('initiateTransfer');
+        Sanctum::actingAs($this->author);
+
+        $this->postJson('/api/author/wallet/payout-requests', ['amount' => 20])->assertOk()
+            ->assertJsonPath('message', fn ($m) => str_contains($m, 'Because your bank account was changed recently, it will be sent automatically after'));
+        $this->assertSame('bank_change', PayoutRequest::first()->hold_reason);
+        // Still paused: the waiting job leaves it alone.
+        $this->artisan('payouts:send-waiting')->assertSuccessful();
+        $this->assertSame('pending', PayoutRequest::first()->status);
+
+        // After the pause it goes out on its own.
+        $this->travel(49)->hours();
+        $paystack->shouldReceive('initiateTransfer')->once()->with(3000000, 'RCP_author', \Mockery::any(), \Mockery::any())->andReturn(['status' => 'pending']);
+        $this->artisan('payouts:send-waiting')->expectsOutputToContain('1 dollar withdrawal')->assertSuccessful();
+        $this->assertSame('processing', PayoutRequest::first()->status);
+    }
+
+    #[Test]
     public function requests_waiting_for_the_team_can_be_paid_in_naira_after_the_upgrade(): void
     {
         $this->earn(40, 'USD', 'stripe_card');

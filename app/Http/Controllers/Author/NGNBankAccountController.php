@@ -34,8 +34,7 @@ class NGNBankAccountController extends Controller
                 return $this->error('Account not found. Please check the account number and bank.', 422);
             }
             if (! self::nameMatches($request->user(), $accountName)) {
-                return $this->error("The name on this account ({$accountName}) doesn't match your verified name. "
-                    . 'Payouts can only go to an account in your own name.', 422);
+                return $this->error(self::mismatchMessage($request->user(), $accountName), 422);
             }
 
             return $this->success([
@@ -71,8 +70,7 @@ class NGNBankAccountController extends Controller
 
             // Payouts only go to an account in the author's own (verified) name.
             if (! self::nameMatches($user, $accountName)) {
-                return $this->error("The name on this account ({$accountName}) doesn't match your verified name. "
-                    . 'Payouts can only go to an account in your own name. If this is wrong, contact support@sbareads.com.', 422);
+                return $this->error(self::mismatchMessage($user, $accountName), 422);
             }
 
             // Resolve bank name from code for display purposes
@@ -139,6 +137,14 @@ class NGNBankAccountController extends Controller
         return (bool) array_intersect($verified, $words($accountName));
     }
 
+    private static function mismatchMessage($user, string $accountName): string
+    {
+        $verified = trim("{$user->first_name} {$user->last_name}");
+
+        return "This account is in the name {$accountName}, but your verified name is {$verified}. "
+            . 'Payouts can only go to an account in your own name. If your name has changed, email support@sbareads.com.';
+    }
+
     /** Email and notify the author whenever their payout account is added or changed. */
     private function tellAuthor($user, string $bankName, string $number, bool $isChange, $holdUntil): void
     {
@@ -170,6 +176,7 @@ class NGNBankAccountController extends Controller
     public function payoutInfo(Request $request): JsonResponse
     {
         $user = $request->user();
+        $hold = $user->payout_hold_until ? \Illuminate\Support\Carbon::parse($user->payout_hold_until) : null;
 
         return $this->success([
             'payout_method'           => $user->payout_method,
@@ -179,6 +186,8 @@ class NGNBankAccountController extends Controller
             'bank_account_number'     => $user->bank_account_number ? '****' . substr($user->bank_account_number, -4) : null,
             'bank_code'               => $user->bank_code,
             'stripe_connected'        => ! empty($user->kyc_account_id),
+            'withdrawals_open_at'     => $hold && $hold->isFuture() ? $hold->toISOString() : null,
+            'kyc_verified'            => $user->kyc_status === 'verified',
         ], 'Payout info retrieved.');
     }
 

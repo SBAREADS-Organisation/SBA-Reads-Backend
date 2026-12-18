@@ -90,6 +90,11 @@ class PayoutRequestController extends Controller
                 : "Your withdrawal is confirmed: {$naira} (\$" . number_format($amount, 2) . " at {$rate} per \$1) will be sent to your bank shortly, "
                     . 'usually within 1 business day. We\'ll email you when it\'s on its way.');
         }
+        if ($outcome === \App\Services\Payouts\DollarPayouts::BANK_CHANGE) {
+            return $this->success(['request' => $payoutRequest],
+                'Your withdrawal is confirmed. Because your bank account was changed recently, it will be sent automatically after '
+                . $dollars->pausedUntil->format('j M, g:i a') . '. This pause keeps your money safe.');
+        }
         if ($outcome === \App\Services\Payouts\DollarPayouts::FAILED) {
             return $this->error('This withdrawal could not be sent, so your balance has not changed. Our team has been alerted. '
                 . 'Please also check your bank account details in Wallet → Payout method.', 422);

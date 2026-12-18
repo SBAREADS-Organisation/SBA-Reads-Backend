@@ -223,9 +223,55 @@ class SbaCreatorsWalletTest extends TestCase
         $paystack->shouldReceive('resolveAccount')->andReturn('CHIOMA OKAFOR');
         $paystack->shouldNotReceive('createRecipient');
 
-        $this->postJson('/api/author/wallet/resolve-account', ['account_number' => '8012345678', 'bank_code' => '999992'])->assertStatus(422);
+        $this->postJson('/api/author/wallet/resolve-account', ['account_number' => '8012345678', 'bank_code' => '999992'])->assertStatus(422)
+            ->assertJsonPath('error', 'This account is in the name CHIOMA OKAFOR, but your verified name is Solomon Abu. '
+                . 'Payouts can only go to an account in your own name. If your name has changed, email support@sbareads.com.');
         $this->postJson('/api/author/wallet/ngn-account', ['account_name' => 'Solomon Abu', 'account_number' => '8012345678', 'bank_code' => '999992'])->assertStatus(422);
         $this->assertSame('RCP_test', $author->fresh()->paystack_recipient_code);
+    }
+
+    #[Test]
+    public function a_slow_bank_is_tried_again_and_saving_reuses_the_name_already_found(): void
+    {
+        \Illuminate\Support\Facades\Mail::fake();
+        \Illuminate\Support\Facades\Cache::flush();
+        $author = $this->authorWithBank(0);
+        $author->forceFill(['paystack_recipient_code' => null, 'bank_account_number' => null])->save();
+        \Illuminate\Support\Facades\Http::fake([
+            'api.paystack.co/bank/resolve*' => \Illuminate\Support\Facades\Http::sequence()
+                ->push(['status' => false, 'message' => 'Upstream timeout'], 503)
+                ->push(['status' => true, 'data' => ['account_name' => 'ABU SOLOMON', 'account_number' => '8012345678']]),
+            'api.paystack.co/bank*' => \Illuminate\Support\Facades\Http::response(['status' => true, 'data' => [['name' => 'OPay', 'code' => '999992']], 'meta' => []]),
+            'api.paystack.co/transferrecipient' => \Illuminate\Support\Facades\Http::response(['status' => true, 'data' => ['recipient_code' => 'RCP_abc']]),
+        ]);
+
+        // The bank fails once, the second try finds the name.
+        $this->postJson('/api/author/wallet/resolve-account', ['account_number' => '8012345678', 'bank_code' => '999992'])
+            ->assertOk()->assertJsonPath('data.account_name', 'ABU SOLOMON');
+        // Saving doesn't ask the bank again, so a slow bank can't make it fail.
+        $this->postJson('/api/author/wallet/ngn-account', ['account_name' => 'x', 'account_number' => '8012345678', 'bank_code' => '999992'])
+            ->assertOk()->assertJsonPath('data.bank_name', 'OPay');
+
+        \Illuminate\Support\Facades\Http::assertSentCount(4); // resolve twice, the bank list, the recipient
+        $this->assertSame('RCP_abc', $author->fresh()->paystack_recipient_code);
+        $this->getJson('/api/author/wallet/payout-info')->assertOk()
+            ->assertJsonPath('data.bank_account_number', '****5678')
+            ->assertJsonPath('data.withdrawals_open_at', null);
+    }
+
+    #[Test]
+    public function a_wrong_account_number_gets_a_plain_reason(): void
+    {
+        \Illuminate\Support\Facades\Cache::flush();
+        $this->authorWithBank(0);
+        \Illuminate\Support\Facades\Http::fake([
+            'api.paystack.co/bank/resolve*' => \Illuminate\Support\Facades\Http::response(['status' => false, 'message' => 'Could not resolve account name. Check parameters or try again.'], 422),
+        ]);
+
+        $this->postJson('/api/author/wallet/resolve-account', ['account_number' => '0000000000', 'bank_code' => '058'])
+            ->assertStatus(422)
+            ->assertJsonPath('error', "We couldn't find account 0000000000 at this bank. Check the 10 digits, and that you picked the bank the account is with.");
+        \Illuminate\Support\Facades\Http::assertSentCount(1); // a wrong number isn't tried again
     }
 
     #[Test]

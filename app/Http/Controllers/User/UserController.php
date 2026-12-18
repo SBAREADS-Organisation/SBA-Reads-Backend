@@ -1481,13 +1481,47 @@ class UserController extends Controller
      * @param \Illuminate\Http\Request $request
      * @return \Illuminate\Http\JsonResponse
      */
+    /** A link to Stripe's page where a verified author updates their details, bank account included. */
+    private function stripeUpdateLink(Request $request, $user)
+    {
+        $stripe = app(\App\Services\Stripe\PlatformStripe::class)->client();
+        $to = $request->query('return') === 'app' ? 'app' : 'web';
+
+        try {
+            $link = $stripe->accountLinks->create([
+                'account'     => $user->kyc_account_id,
+                'refresh_url' => route('stripe-onboard-refresh', ['to' => $to]),
+                'return_url'  => route('stripe-onboard-success', ['to' => $to]),
+                'type'        => 'account_update',
+            ]);
+
+            return response()->json(['status' => 'success', 'url' => $link->url, 'purpose' => 'update']);
+        } catch (\Stripe\Exception\ApiErrorException $e) {
+            // Accounts that manage their own details on Stripe (Express) use Stripe's dashboard instead.
+            try {
+                $login = $stripe->accounts->createLoginLink($user->kyc_account_id);
+
+                return response()->json(['status' => 'success', 'url' => $login->url, 'purpose' => 'update']);
+            } catch (\Stripe\Exception\ApiErrorException $e2) {
+                Log::error('Stripe update link failed', ['user_id' => $user->id, 'error' => $e->getMessage(), 'login_error' => $e2->getMessage()]);
+
+                return $this->error("We couldn't open Stripe just now. Please try again, or email support@sbareads.com.", 502);
+            }
+        }
+    }
+
     public function onboard(Request $request)
     {
         $user = $request->user();
 
-        // Guard: already verified or in review — no onboarding link needed
+        // Verified authors get Stripe's page for updating their details, where they can change the bank
+        // their dollars are paid to.
         if ($user->kyc_status === 'verified') {
-            return $this->error('Your identity has already been verified.', 400);
+            if (empty($user->kyc_account_id)) {
+                return $this->error('Your identity has already been verified.', 400);
+            }
+
+            return $this->stripeUpdateLink($request, $user);
         }
 
         if ($user->kyc_status === 'in-review') {

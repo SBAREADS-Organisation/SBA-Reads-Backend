@@ -61,6 +61,19 @@ class SendWaitingPayouts extends Command
             }
         }
 
+        // Dollar requests that waited out the pause after a bank account change.
+        foreach (PayoutRequest::where('status', 'pending')->where('hold_reason', DollarPayouts::BANK_CHANGE)->orderBy('created_at')->pluck('id') as $id) {
+            $outcome = DB::transaction(function () use ($id, $dollars) {
+                $request = PayoutRequest::lockForUpdate()->find($id);
+
+                return $request && $request->status === 'pending' && $request->hold_reason === DollarPayouts::BANK_CHANGE
+                    ? $dollars->send($request) : 'skip';
+            });
+            if (in_array($outcome, [DollarPayouts::SENT, DollarPayouts::NAIRA], true)) {
+                $sentDollars++;
+            }
+        }
+
         // Run once by hand after an upgrade: dollar requests waiting for the team are tried again, so those
         // that can now be paid automatically (for example in naira) are; the rest stay with the team.
         $reviewed = 0;

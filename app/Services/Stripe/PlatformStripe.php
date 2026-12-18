@@ -9,9 +9,13 @@ class PlatformStripe
 {
     private ?StripeClient $client = null;
 
-    private function client(): StripeClient
+    public function client(): StripeClient
     {
-        return $this->client ??= new StripeClient(config('services.stripe.secret'));
+        // STRIPE_API_BASE is only set for local testing against a stand-in Stripe server.
+        return $this->client ??= new StripeClient(array_filter([
+            'api_key'  => (string) config('services.stripe.secret'),
+            'api_base' => config('services.stripe.api_base'),
+        ]));
     }
 
     /** Whether the author's connected account can receive transfers and pay them out to their bank. */

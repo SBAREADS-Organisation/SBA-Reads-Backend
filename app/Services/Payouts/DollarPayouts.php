@@ -25,6 +25,7 @@ class DollarPayouts
     public const REVIEW = 'review';
     public const NAIRA = 'naira';   // paid to the author's Nigerian bank in naira
     public const FAILED = 'failed'; // the naira payout was refused; nothing was paid
+    public const BANK_CHANGE = 'bank_change'; // the bank account just changed: sent when the security pause ends
 
     private bool $alertTeam = true;
 
@@ -98,6 +99,15 @@ class DollarPayouts
         if (! config('payments.usd_auto_payout.naira_conversion') || empty($author?->paystack_recipient_code)) {
             return null;
         }
+        // Like naira withdrawals: nothing goes to a bank account changed in the last 48 hours.
+        $pause = $author->payout_hold_until ? \Illuminate\Support\Carbon::parse($author->payout_hold_until) : null;
+        if ($pause?->isFuture()) {
+            $this->pausedUntil = $pause;
+            $request->update(['status' => 'pending', 'hold_reason' => self::BANK_CHANGE,
+                'admin_note' => 'Waiting for the security pause after a bank account change, until ' . $pause->format('j M Y, g:i a') . '. Sent automatically after that.']);
+
+            return self::BANK_CHANGE;
+        }
         try {
             $rate = (float) app(CurrencyConversionService::class)->getExchangeRate('USD', 'NGN');
         } catch (\Throwable $e) {
@@ -133,6 +143,9 @@ class DollarPayouts
 
     /** What the last naira payout was, for the author's message. */
     public ?array $lastNaira = null;
+
+    /** When the bank-change pause ends, if that is why the last request is waiting. */
+    public ?\Illuminate\Support\Carbon $pausedUntil = null;
 
     private function hold(PayoutRequest $request): string
     {

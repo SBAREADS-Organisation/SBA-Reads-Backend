@@ -39,6 +39,11 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        // Only set for local testing against a stand-in Stripe server; production talks to Stripe itself.
+        if ($stripeBase = config('services.stripe.api_base')) {
+            \Stripe\Stripe::$apiBase = $stripeBase;
+        }
+
         // Restrict Horizon dashboard to superadmin and admin roles
         Horizon::auth(function ($request) {
             $user = $request->user();
