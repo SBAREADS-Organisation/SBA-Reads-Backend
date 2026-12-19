@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Author;
 
 use App\Http\Controllers\Controller;
 use App\Models\PayoutRequest;
+use App\Models\StripePayout;
 use App\Models\Transaction;
 use App\Services\Paystack\CurrencyConversionService;
 use App\Services\Paystack\PaystackTransferService;
@@ -102,6 +103,7 @@ class AuthorWalletController extends Controller
                 'pending_stripe'   => ['amount' => round($pendingAmount, 2),   'currency' => $balanceCurrency],
                 'pending_iap'      => ['amount' => $iapPending, 'currency' => $iapCurrency],
                 'lifetime_earned'  => $this->lifetimeEarned($author->id, $balanceCurrency),
+                'withdrawn'        => $this->withdrawn($author->id, $balanceCurrency),
                 'stripe_account_id'=> $author->kyc_account_id,
                 'can_withdraw'     => $availableAmount > 0,
                 'withdraw_note'    => $withdrawNote,
@@ -191,6 +193,7 @@ class AuthorWalletController extends Controller
                 'withdrawals_open_at'  => $bankHold?->toISOString(),
                 'pending_iap'          => ['amount' => round($iapPending * $rate, 2), 'currency' => 'NGN'],
                 'lifetime_earned'      => ['amount' => round($lifetimeNGN + $lifetimeUSDinNGN, 2), 'currency' => 'NGN'],
+                'withdrawn'            => $this->withdrawn($author->id, 'NGN'),
                 'pending_usd_in_ngn'   => $lifetimeUSDinNGN,
                 'stripe_account_id'    => null,
                 'stripe_wallet'        => $stripeWallet,
@@ -229,6 +232,7 @@ class AuthorWalletController extends Controller
             'hold_days'        => $wallet['hold_days'],
             'pending_iap'      => ['amount' => $iapPending, 'currency' => 'USD'],
             'lifetime_earned'  => ['amount' => round($currency === 'NGN' ? $lifetimeNGN : $lifetimeUSD, 2), 'currency' => $currency],
+            'withdrawn'        => $this->withdrawn($author->id, $currency),
             'stripe_account_id'=> null,
             'can_withdraw'     => false,
             'withdraw_note'    => 'Add your bank account to withdraw your earnings.',
@@ -378,6 +382,22 @@ class AuthorWalletController extends Controller
             ->sum('amount');
 
         return ['amount' => $amount, 'currency' => $currency];
+    }
+
+    /** Money already sent to the author's bank (or on its way), in the wallet's currency. */
+    private function withdrawn(int $userId, string $currency): array
+    {
+        $amount = $currency === 'NGN'
+            ? (float) Transaction::where('user_id', $userId)
+                ->where('purpose_type', 'paystack_payout')
+                ->whereIn('status', ['succeeded', 'pending'])
+                ->sum('amount')
+            : (float) StripePayout::where('user_id', $userId)
+                ->whereRaw('upper(currency) = ?', [$currency])
+                ->whereIn('status', ['paid', 'in_transit', 'pending'])
+                ->sum('amount');
+
+        return ['amount' => round($amount, 2), 'currency' => $currency];
     }
 
     private function safeRate(string $from, string $to): float

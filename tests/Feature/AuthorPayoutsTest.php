@@ -557,6 +557,36 @@ class AuthorPayoutsTest extends TestCase
     }
 
     #[Test]
+    public function the_wallet_shows_what_was_withdrawn_in_the_authors_own_currency(): void
+    {
+        // Naira author: sent and on-the-way payouts count, a failed one doesn't.
+        foreach ([['succeeded', 3000], ['pending', 500], ['failed', 1000]] as [$status, $amount]) {
+            Transaction::create([
+                'id' => (string) Str::uuid(), 'user_id' => $this->author->id, 'reference' => uniqid('p_'), 'status' => $status,
+                'currency' => 'NGN', 'amount' => $amount, 'payment_provider' => 'paystack', 'description' => 'Withdrawal',
+                'type' => 'payout', 'direction' => 'debit', 'purpose_type' => 'paystack_payout', 'purpose_id' => 1,
+            ]);
+        }
+        $this->mock(PaystackTransferService::class);
+        Sanctum::actingAs($this->author);
+        $this->getJson('/api/author/wallet/balance')->assertOk()
+            ->assertJsonPath('data.withdrawn.amount', 3500)->assertJsonPath('data.withdrawn.currency', 'NGN');
+
+        // Stripe author: payouts to their bank, in dollars.
+        $john = User::factory()->create(['account_type' => 'author', 'payout_method' => 'stripe', 'kyc_account_id' => 'acct_john']);
+        $john->assignRole('author');
+        foreach ([['paid', 6500], ['failed', 900]] as $i => [$status, $cents]) {
+            \App\Models\StripePayout::createFromStripeObject($john->id, ['id' => "po_$i", 'amount' => $cents, 'currency' => 'usd', 'status' => $status,
+                'destination' => 'ba_1', 'type' => 'bank_account', 'arrival_date' => now()->timestamp, 'created' => now()->timestamp]);
+        }
+        $this->mock(\App\Services\Stripe\StripeConnectService::class)->shouldReceive('retrieveAccountBalance')
+            ->andReturn(response()->json(['data' => ['available' => [['currency' => 'usd', 'amount' => 0]], 'pending' => []]]));
+        Sanctum::actingAs($john);
+        $this->getJson('/api/author/wallet/balance')->assertOk()
+            ->assertJsonPath('data.withdrawn.amount', 65)->assertJsonPath('data.withdrawn.currency', 'USD');
+    }
+
+    #[Test]
     public function an_author_can_switch_weekly_payouts_off_and_the_wallet_shows_it(): void
     {
         $this->mock(PaystackTransferService::class);
