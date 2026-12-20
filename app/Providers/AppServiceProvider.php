@@ -44,6 +44,10 @@ class AppServiceProvider extends ServiceProvider
             \Stripe\Stripe::$apiBase = $stripeBase;
         }
 
+        // Shadow ledger: every money change is also recorded in ledger_entries (never blocks a save).
+        \App\Models\Transaction::observe(\App\Observers\LedgerObserver::class);
+        \App\Models\PayoutRequest::observe(\App\Observers\LedgerObserver::class);
+
         // Restrict Horizon dashboard to superadmin and admin roles
         Horizon::auth(function ($request) {
             $user = $request->user();

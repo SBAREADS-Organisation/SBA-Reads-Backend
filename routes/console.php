@@ -61,6 +61,10 @@ Schedule::command('payouts:reconcile')->hourly()->withoutOverlapping()
 // Apple and Google pay about a month after their fiscal month ends: remind the team to pay authors.
 Schedule::command('payouts:app-store-reminder')->monthlyOn(8, '09:00')->withoutOverlapping();
 
+// Ledger (shadow mode): every night, fill in anything the ledger missed, then compare it with the wallets.
+Schedule::command('ledger:sync --check')->dailyAt('02:30')->withoutOverlapping()
+    ->onFailure(fn () => CreatorAlerts::send('The nightly ledger check failed'));
+
 // Wallets: every morning, check the Paystack balance covers what authors are owed.
 Schedule::command('wallet:check-balance')->dailyAt('07:00')->withoutOverlapping()
     ->onFailure(fn () => CreatorAlerts::send('The daily wallet balance check failed'));
