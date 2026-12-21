@@ -404,6 +404,18 @@ Route::middleware(['auth:sanctum', 'throttle:60,1'])->prefix('print')->controlle
     Route::post('quote', 'quote');
 });
 
+Route::middleware(['auth:sanctum', 'throttle:60,1'])->prefix('author/print')->controller(\App\Http\Controllers\Print\AuthorPrintController::class)->group(function () {
+    Route::get('editions', 'index');
+    Route::post('editions', 'store');
+    Route::get('editions/{id}', 'show')->where('id', '[0-9]+');
+    Route::post('editions/{id}', 'update')->where('id', '[0-9]+');
+    Route::post('editions/{id}/upload-url', 'uploadUrl')->where('id', '[0-9]+');
+    Route::post('editions/{id}/files', 'attachFile')->where('id', '[0-9]+');
+    Route::post('editions/{id}/price', 'price')->where('id', '[0-9]+');
+    Route::post('editions/{id}/publish', 'publish')->where('id', '[0-9]+');
+    Route::post('editions/{id}/pause', 'pause')->where('id', '[0-9]+');
+});
+
 Route::middleware(['auth:sanctum', 'role:admin,superadmin,manager'])->prefix('admin/print')->controller(\App\Http\Controllers\Print\AdminPrintController::class)->group(function () {
     Route::get('settings', 'settings');
     Route::post('settings', 'saveSettings');
