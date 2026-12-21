@@ -153,6 +153,18 @@ class PaperbackTest extends TestCase
     }
 
     #[Test]
+    public function a_book_listed_under_the_author_can_be_printed(): void
+    {
+        // My Books finds books through the authors list, not only the main author column.
+        $listed = Book::factory()->create(['status' => 'approved']);
+        $listed->authors()->syncWithoutDetaching([$this->author->id]);
+
+        $this->getJson('/api/author/print/editions')->assertOk()
+            ->assertJsonFragment(['id' => $listed->id]);
+        $this->postJson('/api/author/print/editions', ['book_id' => $listed->id, 'size' => 'a5'])->assertCreated();
+    }
+
+    #[Test]
     public function isbns_are_checked(): void
     {
         $this->assertTrue(AuthorPrintController::validIsbn('978-0-306-40615-7'));

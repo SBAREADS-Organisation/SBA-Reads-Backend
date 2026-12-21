@@ -46,10 +46,19 @@ class AuthorPrintController extends Controller
         return PrintEdition::with('book')->where('user_id', $request->user()->id)->find($id);
     }
 
+    /** Books this author owns: as the main author, or linked as an author (the way My Books finds them). */
+    private function ownBooks(Request $request)
+    {
+        $userId = $request->user()->id;
+
+        return Book::where(fn ($q) => $q->where('author_id', $userId)
+            ->orWhereHas('authors', fn ($a) => $a->where('users.id', $userId)));
+    }
+
     /** The author's own books that can have a paperback: approved, not already printed. */
     private function eligibleBooks(Request $request)
     {
-        return Book::where('author_id', $request->user()->id)
+        return $this->ownBooks($request)
             ->whereIn('status', ['approved', 'published'])
             ->where('archived', false)
             ->whereNotIn('id', PrintEdition::select('book_id'))
@@ -94,7 +103,7 @@ class AuthorPrintController extends Controller
             return $this->error($v->errors()->first(), 422, $v->errors());
         }
 
-        $book = Book::where('author_id', $request->user()->id)->find($request->integer('book_id'));
+        $book = $this->ownBooks($request)->find($request->integer('book_id'));
         if (! $book) {
             return $this->error('Book not found.', 404);
         }

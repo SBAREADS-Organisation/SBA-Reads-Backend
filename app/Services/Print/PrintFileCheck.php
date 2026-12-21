@@ -52,7 +52,7 @@ class PrintFileCheck
             $first = $pages[$wrong[0] - 1];
             $found = $first ? round($first[0]) . ' × ' . round($first[1]) . ' mm' : 'an unknown size';
             $problems[] = (count($wrong) === $count ? 'The pages are ' : 'Page' . (count($wrong) > 1 ? 's ' . $this->list($wrong) . ' are ' : ' ' . $wrong[0] . ' is ')) . $found
-                . ', but every page must be ' . $book['width'] . ' × ' . $book['height'] . ' mm (' . $book['label'] . ')'
+                . ', but every page must be ' . $book['width'] . ' × ' . $book['height'] . ' mm'
                 . ', or ' . ($book['width'] + $bleed) . ' × ' . ($book['height'] + 2 * $bleed) . ' mm if pictures run to the edge. Set the page size in your document and export the PDF again.';
         }
 
