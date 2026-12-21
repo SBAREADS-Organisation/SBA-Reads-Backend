@@ -398,6 +398,18 @@ Route::middleware(['auth:sanctum', 'role:admin,superadmin,manager'])->prefix('ad
     Route::post('settings', 'settings');
 });
 
+// Print-on-demand: printed copies of authors' books (hidden from authors until switched on).
+Route::middleware(['auth:sanctum', 'throttle:60,1'])->prefix('print')->controller(\App\Http\Controllers\Print\PrintController::class)->group(function () {
+    Route::get('options', 'options');
+    Route::post('quote', 'quote');
+});
+
+Route::middleware(['auth:sanctum', 'role:admin,superadmin,manager'])->prefix('admin/print')->controller(\App\Http\Controllers\Print\AdminPrintController::class)->group(function () {
+    Route::get('settings', 'settings');
+    Route::post('settings', 'saveSettings');
+    Route::get('books/{id}/manuscript', 'manuscript')->where('id', '[0-9]+');
+});
+
 Route::middleware(['auth:sanctum', 'role:admin,superadmin,manager'])->prefix('admin/creators')->controller(\App\Http\Controllers\Creators\AdminCreatorsController::class)->group(function () {
     Route::get('/', 'overview');
     Route::get('{id}/products', 'products')->where('id', '[0-9]+');

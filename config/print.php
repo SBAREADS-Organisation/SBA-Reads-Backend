@@ -1,0 +1,42 @@
+<?php
+
+/**
+ * Print-on-demand: authors sell printed copies of their books, printed in the SBA Reads hub and
+ * delivered in Nigeria. Prices and the profit split are set by the team in the admin
+ * (AppSetting keys print.*); these are the fixed rules and the starting values.
+ */
+return [
+    // Hidden from authors and readers until the team switches it on. Staff can always use it.
+    'enabled' => filter_var(env('PRINT_ON_DEMAND', false), FILTER_VALIDATE_BOOLEAN),
+
+    // Approved book sizes (millimetres).
+    'sizes' => [
+        'a5' => ['label' => 'A5 (148 × 210 mm)', 'width' => 148.0, 'height' => 210.0],
+        '6x9' => ['label' => '6 × 9 in (152.4 × 228.6 mm)', 'width' => 152.4, 'height' => 228.6],
+    ],
+
+    'min_pages' => 24,
+    'max_pages' => 500,
+
+    // Manuscript (formatted PDF) and cover rules, in millimetres.
+    'bleed' => 3.0,               // extra on outer edges, trimmed off after printing
+    'safe_zone' => 6.0,           // keep text this far inside the trim on the cover
+    'margin' => 13.0,             // top, bottom and outside margin of inside pages
+    'gutter_small' => 13.0,       // inside margin up to 150 pages
+    'gutter_large' => 16.0,       // inside margin from 151 pages
+    'gutter_large_from' => 151,
+    'spine_text_min_pages' => 100,
+    'dpi' => 300,
+
+    // Starting values for what the team can change in the admin.
+    'defaults' => [
+        'paper_thickness_mm' => 0.06,   // per page, for 80 g paper; measure the hub's paper
+        'min_markup_percent' => 30,     // the lowest price is print cost plus this
+        'sba_share_percent' => 55,      // of the profit after print cost and the payment fee; the author gets the rest
+        'price_step' => 100,            // the lowest price is rounded up to this many naira
+    ],
+
+    // Card payment fee taken by Paystack (local cards): a percentage plus a flat fee, the flat fee
+    // waived below a threshold, and capped. It comes off before the profit is shared.
+    'payment_fee' => ['percent' => 1.5, 'flat' => 100, 'flat_waived_below' => 2500, 'cap' => 2000],
+];
