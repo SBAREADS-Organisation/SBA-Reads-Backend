@@ -49,7 +49,7 @@
             </td>
             <td style="width:50%;vertical-align:top;padding-bottom:12px;">
               <p style="margin:0;font-size:11px;color:#9e8272;text-transform:uppercase;letter-spacing:1px;">Total</p>
-              <p style="margin:4px 0 0;font-size:14px;font-weight:700;color:#160c08;">${{ number_format($totalAmount, 2) }}</p>
+              <p style="margin:4px 0 0;font-size:14px;font-weight:700;color:#160c08;">{{ strtoupper($order->currency ?? '') === 'NGN' ? '₦' : '$' }}{{ number_format($totalAmount, 2) }}</p>
             </td>
           </tr>
           <tr>

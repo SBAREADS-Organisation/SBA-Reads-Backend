@@ -44,6 +44,12 @@ class Order extends Model
         return $this->channel === 'bookstore';
     }
 
+    /** Printed paperbacks of authors' books, printed at the SBA Reads hub. */
+    public function isPrint(): bool
+    {
+        return $this->channel === \App\Services\Print\PrintOrders::CHANNEL;
+    }
+
     protected function casts(): array
     {
         return [

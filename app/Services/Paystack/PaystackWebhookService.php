@@ -414,6 +414,11 @@ class PaystackWebhookService
                     break;
 
                 case 'order':
+                    $order = \App\Models\Order::find($transaction->purpose_id);
+                    if ($order?->isPrint()) {
+                        app(\App\Services\Print\PrintOrders::class)->markPaid($order, isset($data['amount']) ? ((float) $data['amount']) / 100 : null);
+                        break;
+                    }
                     $this->processSuccessfulOrder($transaction, $user);
                     break;
 

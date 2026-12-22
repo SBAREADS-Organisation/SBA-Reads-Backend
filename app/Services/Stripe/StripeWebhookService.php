@@ -384,6 +384,11 @@ class StripeWebhookService
             $orderId = (int)$orderId;
             $order = $user->orders()->with('items.book.author')->findOrFail($orderId);
 
+            // Paperbacks: the author is paid when the order is delivered, not now.
+            if ($order->isPrint()) {
+                app(\App\Services\Print\PrintOrders::class)->markPaid($order);
+                return;
+            }
             // Bookstore orders: SBA Reads' own stock, so copies are marked sold and no author is paid.
             if ($order->isBookstore()) {
                 app(\App\Services\Bookstore\BookstoreService::class)->markPaid($order);

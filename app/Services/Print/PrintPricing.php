@@ -35,6 +35,42 @@ class PrintPricing
         return $out;
     }
 
+    /** Delivery fees in naira, set by the team: Lagos, and everywhere else in Nigeria. */
+    public const DELIVERY = ['delivery_lagos', 'delivery_elsewhere'];
+
+    public function deliveryFees(): array
+    {
+        $out = [];
+        foreach (self::DELIVERY as $key) {
+            $value = AppSetting::get("print.$key");
+            $out[$key] = $value === null || $value === '' ? null : (float) $value;
+        }
+
+        return $out;
+    }
+
+    /** Readers can order once printing and delivery are both priced. */
+    public function canSell(): bool
+    {
+        return $this->configured() && ! in_array(null, $this->deliveryFees(), true);
+    }
+
+    /** The delivery fee and time for a Nigerian state, or null if the state isn't one we deliver to or fees aren't set. */
+    public function delivery(string $state): ?array
+    {
+        if (! in_array($state, config('print.delivery.states'), true)) {
+            return null;
+        }
+        $lagos = $state === config('print.delivery.lagos');
+        $fee = $this->deliveryFees()[$lagos ? 'delivery_lagos' : 'delivery_elsewhere'];
+
+        return $fee === null ? null : [
+            'state' => $state,
+            'fee' => round($fee, 2),
+            'time' => config($lagos ? 'print.delivery.lagos_time' : 'print.delivery.elsewhere_time'),
+        ];
+    }
+
     public function configured(): bool
     {
         return ! in_array(null, array_intersect_key($this->settings(), array_flip(self::COSTS)), true);

@@ -23,7 +23,7 @@ class AdminPrintController extends Controller
 
     public function settings(): JsonResponse
     {
-        return $this->success(['settings' => $this->pricing->settings(), 'ready' => $this->pricing->configured(), 'enabled' => (bool) config('print.enabled')]);
+        return $this->success(['settings' => $this->pricing->settings() + $this->pricing->deliveryFees(), 'ready' => $this->pricing->configured(), 'selling' => $this->pricing->canSell(), 'enabled' => (bool) config('print.enabled')]);
     }
 
     public function saveSettings(Request $request): JsonResponse
@@ -37,6 +37,8 @@ class AdminPrintController extends Controller
             'min_markup_percent' => 'sometimes|numeric|min:0|max:500',
             'sba_share_percent' => 'sometimes|numeric|min:0|max:100',
             'price_step' => 'sometimes|integer|min:1|max:10000',
+            'delivery_lagos' => 'sometimes|nullable|numeric|min:0|max:1000000',
+            'delivery_elsewhere' => 'sometimes|nullable|numeric|min:0|max:1000000',
         ]);
         if ($v->fails()) {
             return $this->error($v->errors()->first(), 422, $v->errors());
@@ -47,7 +49,7 @@ class AdminPrintController extends Controller
         }
         Log::info('Print-on-demand settings changed', ['by' => $request->user()?->id, 'changes' => $v->validated()]);
 
-        return $this->success(['settings' => $this->pricing->settings(), 'ready' => $this->pricing->configured()], 'Print settings saved.');
+        return $this->success(['settings' => $this->pricing->settings() + $this->pricing->deliveryFees(), 'ready' => $this->pricing->configured(), 'selling' => $this->pricing->canSell()], 'Print settings saved.');
     }
 
     /** Short-lived links to the files an author uploaded for a book, for checking and printing at the hub. */

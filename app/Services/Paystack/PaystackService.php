@@ -28,7 +28,7 @@ class PaystackService
     {
         try{
         $payload = [
-            'amount' => (int) $data['amount'] * 100, // Convert to kobo
+            'amount' => (int) round(((float) $data['amount']) * 100), // Convert to kobo (round first, so ₦5,000.50 isn't charged as ₦5,000)
             'email' => $user->email,
             'currency' => $data['currency'] ?? 'NGN',
             'reference' => $data['reference'] ?? uniqid('paystack_'),

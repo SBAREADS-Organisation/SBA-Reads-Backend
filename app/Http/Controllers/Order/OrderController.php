@@ -306,8 +306,29 @@ class OrderController extends Controller
                 app(\App\Services\Bookstore\BookstoreService::class)->statusChanged($order, $order->status, $request->status);
             }
 
+            // A reader can cancel a paperback order before paying, or confirm it arrived; the hub does the rest.
+            if ($order->isPrint() && ! $isAdmin) {
+                $allowed = ($order->status === 'pending' && $request->status === 'cancelled')
+                    || ($order->status === 'processing' && $request->status === 'completed');
+                if (! $allowed) {
+                    return $this->error($order->status === 'pending'
+                        ? 'You can cancel this order, or pay for it.'
+                        : 'This order is with the printing team. Please contact support to change it.', 400);
+                }
+            }
+
+            // Paperbacks are printed to order (no stock). Delivered pays the author; cancelling after that takes it back.
+            if ($order->isPrint()) {
+                $prints = app(\App\Services\Print\PrintOrders::class);
+                if ($request->status === 'completed') {
+                    $prints->delivered($order);
+                } elseif ($order->status === 'completed' && $request->status === 'cancelled') {
+                    $prints->reverse($order);
+                }
+            }
+
             // Release reserved stock on cancellation
-            if ($request->status === 'cancelled' && ! $order->isBookstore()) {
+            if ($request->status === 'cancelled' && ! $order->isBookstore() && ! $order->isPrint()) {
                 $order->items->each(function ($item) {
                     if ($item->book) {
                         $release = min($item->quantity, $item->book->stock_reserved ?? 0);
@@ -319,7 +340,7 @@ class OrderController extends Controller
             }
 
             // On completion: deduct from stock permanently (reserved â†’ sold)
-            if (($request->status === 'completed' || $request->status === 'delivered') && ! $order->isBookstore()) {
+            if (($request->status === 'completed' || $request->status === 'delivered') && ! $order->isBookstore() && ! $order->isPrint()) {
                 $order->items->each(function ($item) {
                     if ($item->book) {
                         $qty = $item->quantity;

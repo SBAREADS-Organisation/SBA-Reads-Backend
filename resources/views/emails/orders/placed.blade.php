@@ -35,7 +35,7 @@
               <p style="margin:3px 0 0;font-size:12px;color:#9e8272;">Qty: {{ $item->quantity }}</p>
             </td>
             <td align="right">
-              <p style="margin:0;font-size:14px;font-weight:700;color:#4E342E;">${{ number_format($item->unit_price ?? $item->price, 2) }}</p>
+              <p style="margin:0;font-size:14px;font-weight:700;color:#4E342E;">{{ strtoupper($order->currency ?? '') === 'NGN' ? '₦' : '$' }}{{ number_format($item->unit_price ?? $item->price, 2) }}</p>
             </td>
           </tr>
         </table>
@@ -47,7 +47,7 @@
         <table width="100%" cellpadding="0" cellspacing="0" border="0">
           <tr>
             <td style="font-size:14px;font-weight:700;color:#160c08;">Total</td>
-            <td align="right" style="font-size:16px;font-weight:700;color:#160c08;">${{ number_format($order->total_amount, 2) }}</td>
+            <td align="right" style="font-size:16px;font-weight:700;color:#160c08;">{{ strtoupper($order->currency ?? '') === 'NGN' ? '₦' : '$' }}{{ number_format($order->total_amount, 2) }}</td>
           </tr>
         </table>
       </td>
@@ -75,8 +75,8 @@
           @if($order->contact_phone)
             <p style="margin:0 0 6px;font-size:14px;color:#4a3728;"><strong>Phone:</strong> {{ $order->contact_phone }}</p>
           @endif
-          @if($order->delivery_address)
-            <p style="margin:0 0 6px;font-size:14px;color:#4a3728;"><strong>Address:</strong> {{ $order->delivery_address }}</p>
+          @if($order->delivery_address ?? $order->deliveryAddress?->address)
+            <p style="margin:0 0 6px;font-size:14px;color:#4a3728;"><strong>Address:</strong> {{ $order->delivery_address ?? $order->deliveryAddress?->address }}</p>
           @endif
           @if($order->delivery_state || $order->delivery_country)
             <p style="margin:0;font-size:14px;color:#4a3728;">

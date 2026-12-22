@@ -404,6 +404,10 @@ Route::middleware(['auth:sanctum', 'throttle:60,1'])->prefix('print')->controlle
     Route::post('quote', 'quote');
 });
 
+// Readers: the paperback for a book (public), and ordering it.
+Route::middleware('throttle:120,1')->get('print/books/{bookId}', [\App\Http\Controllers\Print\PrintShopController::class, 'offer'])->where('bookId', '[0-9]+');
+Route::middleware(['auth:sanctum', 'throttle:20,1'])->post('print/checkout', [\App\Http\Controllers\Print\PrintShopController::class, 'checkout']);
+
 Route::middleware(['auth:sanctum', 'throttle:60,1'])->prefix('author/print')->controller(\App\Http\Controllers\Print\AuthorPrintController::class)->group(function () {
     Route::get('editions', 'index');
     Route::post('editions', 'store');

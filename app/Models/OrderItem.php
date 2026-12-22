@@ -26,6 +26,8 @@ class OrderItem extends Model
         'platform_fee_amount_usd',
         'bookstore_format_id',
         'format_name',
+        'print_edition_id',
+        'unit_print_cost',
     ];
 
     protected $casts = [

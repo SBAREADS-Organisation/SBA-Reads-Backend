@@ -36,6 +36,20 @@ return [
         'price_step' => 100,            // the lowest price is rounded up to this many naira
     ],
 
+    // Delivery in Nigeria. The two fees (Lagos, and everywhere else) are set by the team in the admin;
+    // readers can't order until both are set.
+    'delivery' => [
+        'lagos' => 'Lagos',
+        'lagos_time' => 'within 72 hours',
+        'elsewhere_time' => 'in 5–7 business days',
+        'states' => ['Abia', 'Adamawa', 'Akwa Ibom', 'Anambra', 'Bauchi', 'Bayelsa', 'Benue', 'Borno', 'Cross River', 'Delta',
+            'Ebonyi', 'Edo', 'Ekiti', 'Enugu', 'FCT (Abuja)', 'Gombe', 'Imo', 'Jigawa', 'Kaduna', 'Kano', 'Katsina', 'Kebbi', 'Kogi',
+            'Kwara', 'Lagos', 'Nasarawa', 'Niger', 'Ogun', 'Ondo', 'Osun', 'Oyo', 'Plateau', 'Rivers', 'Sokoto', 'Taraba', 'Yobe', 'Zamfara'],
+    ],
+
+    // Most copies of a paperback in one order.
+    'max_copies' => 10,
+
     // Card payment fee taken by Paystack (local cards): a percentage plus a flat fee, the flat fee
     // waived below a threshold, and capped. It comes off before the profit is shared.
     'payment_fee' => ['percent' => 1.5, 'flat' => 100, 'flat_waived_below' => 2500, 'cap' => 2000],
