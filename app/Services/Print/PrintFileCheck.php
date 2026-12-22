@@ -2,6 +2,7 @@
 
 namespace App\Services\Print;
 
+use Smalot\PdfParser\Config;
 use Smalot\PdfParser\Parser;
 
 /**
@@ -95,7 +96,10 @@ class PrintFileCheck
             return null;
         }
         try {
-            $pdf = (new Parser())->parseContent($bytes);
+            // Only page sizes are needed: dropping picture data keeps memory near the file size.
+            $config = new Config();
+            $config->setRetainImageContent(false);
+            $pdf = (new Parser([], $config))->parseContent($bytes);
             $out = [];
             foreach ($pdf->getPages() as $page) {
                 $box = $page->getDetails()['MediaBox'] ?? $this->inheritedBox($page);
