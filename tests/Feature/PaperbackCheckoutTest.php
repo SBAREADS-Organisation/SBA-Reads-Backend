@@ -147,6 +147,7 @@ class PaperbackCheckoutTest extends TestCase
         $this->setDelivery();
         $res = $this->order()->assertCreated()->assertJsonPath('data.order.total', 13500);
         $this->assertStringStartsWith('https://checkout.paystack.test/', $res->json('data.authorization_url'));
+        $this->assertStringStartsWith('ref_', $res->json('data.reference'));
         $this->assertSame(13500.0, (float) $this->payments[0]['amount']);
         $this->assertSame('paystack', $this->payments[0]['payment_provider']);
 

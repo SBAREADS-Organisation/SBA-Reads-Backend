@@ -79,7 +79,7 @@ class PrintOrders
      * Places a paperback order and starts its payment.
      *
      * @param array{edition_id:int, quantity:int, contact_name:string, contact_phone:string, address:string, city:string, state:string} $data
-     * @return array{order: Order, authorization_url: string}
+     * @return array{order: Order, authorization_url: string, reference: string}
      */
     public function checkout(User $user, array $data): array
     {
@@ -164,7 +164,8 @@ class PrintOrders
             }
             $order->update(['transaction_id' => $transaction->id]);
 
-            return ['order' => $order->fresh('items'), 'authorization_url' => $transaction->payment_client_secret];
+            // The app watches for Paystack sending the reader back with this reference.
+            return ['order' => $order->fresh('items'), 'authorization_url' => $transaction->payment_client_secret, 'reference' => $transaction->payment_intent_id ?: $transaction->reference];
         });
     }
 

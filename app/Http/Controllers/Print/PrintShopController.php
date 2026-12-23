@@ -72,6 +72,7 @@ class PrintShopController extends Controller
         return $this->success([
             'order' => ['id' => $result['order']->id, 'tracking_number' => $result['order']->tracking_number, 'total' => (float) $result['order']->total_amount, 'currency' => 'NGN'],
             'authorization_url' => $result['authorization_url'],
+            'reference' => $result['reference'],
         ], 'Order placed. Taking you to payment.', 201);
     }
 }
