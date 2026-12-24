@@ -47,6 +47,20 @@ class PaystackWebhookService
                     return $this->handleSubscriptionCreate($data);
                 case 'subscription.disable':
                     return $this->handleSubscriptionDisable($data);
+                case 'refund.failed':
+                    // Paystack accepted a refund but couldn't complete it: someone has to return the money by hand.
+                    \App\Services\Creators\CreatorAlerts::send('A Paystack refund failed. Please return the money to the customer another way', [
+                        'payment reference' => $data['transaction_reference'] ?? ($data['transaction']['reference'] ?? 'unknown'),
+                        'amount' => isset($data['amount']) ? (($data['currency'] ?? 'NGN') . ' ' . number_format($data['amount'] / 100, 2)) : 'unknown',
+                    ]);
+
+                    return true;
+                case 'refund.processed':
+                case 'refund.pending':
+                case 'refund.processing':
+                    Log::info("Paystack {$event}", ['reference' => $data['transaction_reference'] ?? null]);
+
+                    return true;
                 default:
                     Log::info("Unhandled Paystack event: {$event}");
                     return false;

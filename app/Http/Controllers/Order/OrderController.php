@@ -272,6 +272,10 @@ class OrderController extends Controller
             return $this->error('Validation failed', 400, $validator->errors());
         }
 
+        // Orders only store pending, paid, processing, completed and cancelled: "delivered" is completed and
+        // "declined" is cancelled (saving them as they are breaks the database's check).
+        $request->merge(['status' => ['delivered' => 'completed', 'declined' => 'cancelled'][$request->status] ?? $request->status]);
+
         try {
             $order = $isAdmin
                 ? Order::where('tracking_number', $id)->first()
@@ -317,13 +321,20 @@ class OrderController extends Controller
                 }
             }
 
-            // Paperbacks are printed to order (no stock). Delivered pays the author; cancelling after that takes it back.
+            // Paperbacks are printed to order (no stock). Delivered pays the author. Cancelling a paid order refunds the
+            // reader through Paystack (and takes back any author credit); if Paystack refuses, nothing changes.
             if ($order->isPrint()) {
                 $prints = app(\App\Services\Print\PrintOrders::class);
+                if ($request->status === 'cancelled' && in_array($order->status, ['paid', 'processing', 'completed'], true)) {
+                    if ($problem = $prints->cancel($order, $request->input('reason') ?: 'Cancelled by SBA Reads')) {
+                        return $this->error($problem, 422);
+                    }
+
+                    return $this->success($order->fresh(), 'Order cancelled and refunded through Paystack.');
+                }
                 if ($request->status === 'completed') {
                     $prints->delivered($order);
-                } elseif ($order->status === 'completed' && $request->status === 'cancelled') {
-                    $prints->reverse($order);
+                    $order->delivered_at = $order->delivered_at ?? now();
                 }
             }
 

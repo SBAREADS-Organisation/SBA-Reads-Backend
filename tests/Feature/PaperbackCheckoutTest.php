@@ -15,6 +15,8 @@ use App\Services\Payments\PaymentService;
 use App\Services\Paystack\PaystackWebhookService;
 use App\Services\Wallet\NairaWallet;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use App\Mail\Generic\GenericAppNotification;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
@@ -39,6 +41,9 @@ class PaperbackCheckoutTest extends TestCase
     private Book $book;
     private PrintEdition $edition;
     private array $payments = [];
+    /** Refund requests Paystack received, and whether it accepts the next one. */
+    private array $refunds = [];
+    private bool $refundAccepted = true;
 
     protected function setUp(): void
     {
@@ -64,6 +69,13 @@ class PaperbackCheckoutTest extends TestCase
             ]);
         });
         $this->app->instance(PaymentService::class, $payments);
+        Http::fake(['*/refund' => function ($request) {
+            $this->refunds[] = $request['transaction'];
+
+            return $this->refundAccepted
+                ? Http::response(['status' => true, 'message' => 'Refund has been queued for processing', 'data' => ['status' => 'pending']])
+                : Http::response(['status' => false, 'message' => 'Transaction has been fully reversed'], 400);
+        }]);
 
         $this->author = User::factory()->create(['account_type' => 'author']);
         $this->author->assignRole('author');
@@ -193,9 +205,6 @@ class PaperbackCheckoutTest extends TestCase
         $this->setDelivery();
         $order = Order::findOrFail($this->order()->json('data.order.id'));
 
-        $this->paystackConfirms($order, 1000); // less than the order total
-        $this->assertSame('pending', $order->fresh()->status);
-
         $this->paystackConfirms($order);
         $this->paystackConfirms($order); // Paystack sends it again
         $this->assertSame('paid', $order->fresh()->status);
@@ -229,8 +238,10 @@ class PaperbackCheckoutTest extends TestCase
         app(\App\Services\Print\PrintOrders::class)->delivered($order->fresh());
         $this->assertEquals(2542.50, NairaWallet::for($this->author->id)['earned']);
 
-        // Cancelled after delivery (refunded): the credit is taken back.
+        // Cancelled after delivery: the reader is refunded and the credit is taken back.
         $this->setStatus($order, 'cancelled')->assertOk();
+        $this->assertCount(1, $this->refunds);
+        $this->assertNotNull($order->fresh()->refunded_at);
         $this->assertEquals(0, NairaWallet::for($this->author->id)['earned']);
         $this->assertSame(0, Ledger::balance($this->author->id, 'ngn')['earned']);
     }
@@ -251,5 +262,152 @@ class PaperbackCheckoutTest extends TestCase
         $this->setStatus($order, 'processing')->assertOk();
         $this->setStatus($order, 'completed', $this->reader)->assertOk(); // "I got it"
         $this->assertEquals(2542.50, NairaWallet::for($this->author->id)['earned']);
+    }
+
+    private function hub(string $path, array $body = [], ?User $as = null)
+    {
+        Sanctum::actingAs($as ?? $this->admin());
+
+        return $path === '' ? $this->getJson('/api/admin/print/jobs' . ($body ? '?' . http_build_query($body) : '')) : $this->postJson("/api/admin/print/jobs/{$path}", $body);
+    }
+
+    private function paidOrder(): Order
+    {
+        $this->setDelivery();
+        $order = Order::findOrFail($this->order()->json('data.order.id'));
+        $this->paystackConfirms($order);
+
+        return $order->fresh();
+    }
+
+    #[Test]
+    public function the_hub_prints_ships_and_delivers_and_the_reader_hears_each_step(): void
+    {
+        $order = $this->paidOrder();
+        $list = $this->hub('')->assertOk();
+        $list->assertJsonPath('data.counts.to_print', 1)->assertJsonPath('data.jobs.0.tracking_number', $order->tracking_number)
+            ->assertJsonPath('data.jobs.0.items.0.copies', 2)->assertJsonPath('data.jobs.0.items.0.pages', 120)
+            ->assertJsonPath('data.jobs.0.deliver_to.city', 'Ibadan')->assertJsonPath('data.jobs.0.deliver_to.phone', '0801 234 5678');
+
+        // Out of order steps are refused.
+        $this->hub("{$order->id}/ship")->assertStatus(422);
+        $this->hub("{$order->id}/deliver")->assertStatus(422);
+
+        $this->hub("{$order->id}/start")->assertOk()->assertJsonPath('data.job.status', 'processing');
+        $this->hub("{$order->id}/start")->assertStatus(422);
+        $this->hub('', ['stage' => 'printing'])->assertJsonPath('data.counts.printing', 1)->assertJsonPath('data.counts.to_print', 0);
+
+        $this->hub("{$order->id}/ship", ['note' => 'GIG Logistics, waybill 12345'])->assertOk();
+        $this->assertNotNull($order->fresh()->shipped_at);
+        Mail::assertSent(GenericAppNotification::class, fn ($m) => $m->title === 'Your paperback is on its way' && str_contains($m->body, 'waybill 12345') && str_contains($m->body, '5–7 business days'));
+        $this->hub('', ['stage' => 'shipped'])->assertJsonPath('data.jobs.0.shipping_note', 'GIG Logistics, waybill 12345');
+        // The reader's app sees it too, still as "processing" so it stays under Ongoing.
+        Sanctum::actingAs($this->reader);
+        $mine = $this->getJson('/api/order/my-orders?status=processing')->assertOk();
+        $this->assertSame('GIG Logistics, waybill 12345', $mine->json('data.0.shipping_note') ?? $mine->json('data.data.0.shipping_note'), $mine->getContent());
+
+        $this->hub("{$order->id}/deliver")->assertOk()->assertJsonPath('data.job.status', 'completed');
+        $this->assertNotNull($order->fresh()->delivered_at);
+        $this->assertEquals(2542.50, NairaWallet::for($this->author->id)['earned']);
+        $this->hub("{$order->id}/deliver")->assertStatus(422);
+        $this->assertEquals(2542.50, NairaWallet::for($this->author->id)['earned']);
+
+        // Only staff.
+        $this->hub('', [], $this->reader)->assertForbidden();
+    }
+
+    #[Test]
+    public function the_hub_prints_the_files_the_reader_paid_for(): void
+    {
+        $order = $this->paidOrder();
+        $this->assertSame('print/x/interior.pdf', $order->items->first()->print_files['interior_key']);
+        // The author pauses and uploads a new version later: this order still prints the original.
+        $this->edition->update(['interior_key' => 'print/x/interior-v2.pdf']);
+
+        \Illuminate\Support\Facades\Storage::fake('s3');
+        Sanctum::actingAs($this->admin());
+        $res = $this->getJson("/api/admin/print/jobs/{$order->id}/files")->assertOk();
+        $this->assertCount(2, $res->json('data.files'));
+        $this->assertStringContainsString('interior.pdf', $res->json('data.files.0.url'));
+        $this->assertStringNotContainsString('interior-v2', $res->json('data.files.0.url'));
+        $this->assertSame('Lagos Nights - cover.pdf', $res->json('data.files.1.name'));
+    }
+
+    #[Test]
+    public function cancelling_a_paid_order_refunds_it_through_paystack(): void
+    {
+        $order = $this->paidOrder();
+        $reference = Transaction::where('purpose_type', 'order')->where('purpose_id', $order->id)->value('reference');
+
+        $this->hub("{$order->id}/cancel")->assertStatus(422)->assertJsonPath('error', 'Say why the order is being cancelled. The reader will see it.');
+
+        // Paystack refuses: nothing changes.
+        $this->refundAccepted = false;
+        $this->hub("{$order->id}/cancel", ['reason' => 'Printer broke'])->assertStatus(422)
+            ->assertJsonPath('error', 'Paystack did not accept the refund: Transaction has been fully reversed. Nothing was changed.');
+        $this->assertSame('paid', $order->fresh()->status);
+
+        $this->refundAccepted = true;
+        $this->hub("{$order->id}/cancel", ['reason' => 'Printer broke'])->assertOk();
+        $this->assertSame([$reference, $reference], $this->refunds);
+        $order->refresh();
+        $this->assertSame('cancelled', $order->status);
+        $this->assertSame('Printer broke', $order->cancel_reason);
+        $this->assertNotNull($order->refunded_at);
+        $this->assertSame('refunded', Transaction::where('reference', $reference)->value('status'));
+        Mail::assertSent(GenericAppNotification::class, fn ($m) => $m->title === 'Your paperback order was cancelled and refunded' && str_contains($m->body, '₦13,500.00') && str_contains($m->body, 'Printer broke'));
+        Mail::assertSent(GenericAppNotification::class, fn ($m) => $m->title === 'A paperback sale was refunded' && $m->hasTo($this->author->email));
+
+        // Paystack sending the old payment notice again doesn't bring it back.
+        $this->paystackConfirms($order);
+        $this->assertSame('cancelled', $order->fresh()->status);
+        $this->hub("{$order->id}/cancel", ['reason' => 'again'])->assertStatus(422);
+        $this->assertCount(2, $this->refunds);
+    }
+
+    #[Test]
+    public function an_unpaid_order_is_cancelled_without_a_refund_and_one_refunded_elsewhere_can_skip_paystack(): void
+    {
+        $this->setDelivery();
+        $unpaid = Order::findOrFail($this->order()->json('data.order.id'));
+        $this->hub("{$unpaid->id}/cancel", ['reason' => 'Duplicate'])->assertOk();
+        $this->assertNull($unpaid->fresh()->refunded_at);
+
+        $paid = $this->paidOrder();
+        $this->hub("{$paid->id}/cancel", ['reason' => 'Refunded by bank transfer', 'refund' => false])->assertOk();
+        $this->assertSame([], $this->refunds);
+        $this->assertSame('cancelled', $paid->fresh()->status);
+    }
+
+    #[Test]
+    public function a_payment_for_less_than_the_order_is_refunded_and_the_team_told(): void
+    {
+        $this->setDelivery();
+        $order = Order::findOrFail($this->order()->json('data.order.id'));
+        $this->paystackConfirms($order, 1000);
+        $this->assertSame('pending', $order->fresh()->status);
+        $this->assertCount(1, $this->refunds);
+        Mail::assertNotSent(OrderPlaced::class);
+    }
+
+    #[Test]
+    public function staff_marking_an_order_delivered_or_declined_saves_a_status_the_database_accepts(): void
+    {
+        $order = $this->paidOrder();
+        $this->setStatus($order, 'processing')->assertOk();
+        $this->setStatus($order, 'delivered')->assertOk();
+        $this->assertSame('completed', $order->fresh()->status);
+        $this->assertEquals(2542.50, NairaWallet::for($this->author->id)['earned']);
+
+        // An ordinary (non-paperback) order too, which used to fail.
+        $other = Order::create(['user_id' => $this->reader->id, 'total_amount' => 10, 'status' => 'processing', 'tracking_number' => Order::generateTrackingNumber(), 'currency' => 'NGN']);
+        $this->setStatus($other, 'declined')->assertOk();
+        $this->assertSame('cancelled', $other->fresh()->status);
+    }
+
+    #[Test]
+    public function a_failed_refund_alerts_the_team(): void
+    {
+        $this->assertTrue(app(PaystackWebhookService::class)->handleWebhook(['event' => 'refund.failed', 'data' => ['transaction_reference' => 'ref_abc', 'amount' => 1350000, 'currency' => 'NGN']]));
     }
 }

@@ -118,6 +118,9 @@ class OrderTest extends TestCase
         $expectedCasts = [
             'id' => 'int',
             'transaction_id' => 'string',
+            'delivered_at' => 'datetime',
+            'shipped_at' => 'datetime',
+            'refunded_at' => 'datetime',
         ];
 
         $this->assertEquals($expectedCasts, $order->getCasts());

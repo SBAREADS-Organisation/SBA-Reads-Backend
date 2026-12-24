@@ -22,6 +22,13 @@ class OrderResource extends JsonResource
             'delivery_country' => $this->delivery_country,
             'contact_name'     => $this->contact_name,
             'contact_phone'    => $this->contact_phone,
+            'shipped_at'       => $this->shipped_at,
+            'shipping_note'    => $this->shipping_note,
+            'delivered_at'     => $this->delivered_at,
+            'refunded_at'      => $this->refunded_at,
+            'cancel_reason'    => $this->cancel_reason,
+            'channel'          => $this->channel,
+            'shipping_cost'    => $this->shipping_cost,
             'created_at'       => $this->created_at,
             'updated_at'       => $this->updated_at,
             'items'            => $this->items->map(function ($item) {

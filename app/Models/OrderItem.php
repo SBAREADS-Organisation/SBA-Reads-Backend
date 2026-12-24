@@ -28,10 +28,12 @@ class OrderItem extends Model
         'format_name',
         'print_edition_id',
         'unit_print_cost',
+        'print_files',
     ];
 
     protected $casts = [
         'unit_price' => 'float',
+        'print_files' => 'array',
         'total_price' => 'float',
         'author_payout_amount' => 'float',
         'platform_fee_amount' => 'float',
@@ -42,6 +44,11 @@ class OrderItem extends Model
     public function order()
     {
         return $this->belongsTo(Order::class);
+    }
+
+    public function printEdition()
+    {
+        return $this->belongsTo(PrintEdition::class);
     }
 
     public function book()

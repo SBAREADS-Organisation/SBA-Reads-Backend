@@ -426,6 +426,16 @@ Route::middleware(['auth:sanctum', 'role:admin,superadmin,manager'])->prefix('ad
     Route::get('books/{id}/manuscript', 'manuscript')->where('id', '[0-9]+');
 });
 
+// The printing hub's paperback orders.
+Route::middleware(['auth:sanctum', 'role:admin,superadmin,manager', 'throttle:120,1'])->prefix('admin/print/jobs')->controller(\App\Http\Controllers\Print\AdminPrintJobsController::class)->group(function () {
+    Route::get('/', 'index');
+    Route::get('{id}/files', 'files')->where('id', '[0-9]+');
+    Route::post('{id}/start', 'start')->where('id', '[0-9]+');
+    Route::post('{id}/ship', 'ship')->where('id', '[0-9]+');
+    Route::post('{id}/deliver', 'deliver')->where('id', '[0-9]+');
+    Route::post('{id}/cancel', 'cancel')->where('id', '[0-9]+');
+});
+
 Route::middleware(['auth:sanctum', 'role:admin,superadmin,manager'])->prefix('admin/creators')->controller(\App\Http\Controllers\Creators\AdminCreatorsController::class)->group(function () {
     Route::get('/', 'overview');
     Route::get('{id}/products', 'products')->where('id', '[0-9]+');

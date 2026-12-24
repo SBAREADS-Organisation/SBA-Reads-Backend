@@ -36,6 +36,10 @@ class Order extends Model
         'shipping_cost',
         'shipping_cost_usd',
         'channel',
+        'shipped_at',
+        'shipping_note',
+        'refunded_at',
+        'cancel_reason',
     ];
 
     /** Orders placed in the website's SBA Reads Bookstore. */
@@ -54,6 +58,9 @@ class Order extends Model
     {
         return [
             'transaction_id' => 'string',
+            'delivered_at' => 'datetime',
+            'shipped_at' => 'datetime',
+            'refunded_at' => 'datetime',
         ];
     }
 
