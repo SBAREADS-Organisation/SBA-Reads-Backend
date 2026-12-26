@@ -11,17 +11,20 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
 
 /**
- * The printing hub's list of paperback orders: what to print, what's printing, what's on its way, what's done.
- * Each step emails the reader; delivered pays the author; cancelling a paid order refunds it.
+ * The printing hub's list of paperback orders: what to print, what's printing, what's been checked and packed,
+ * what's on its way, what's done, and pre-orders waiting for their release date. Every order passes a quality
+ * check (checklist and photo) before it can ship. Each step tells the reader; delivered pays the author;
+ * cancelling a paid order refunds it.
  */
 class AdminPrintJobsController extends Controller
 {
     private const LINK_MINUTES = 30;
 
     /** The stages the hub works through, and how each is found. */
-    private const STAGES = ['to_print', 'printing', 'shipped', 'delivered', 'cancelled', 'unpaid'];
+    private const STAGES = ['to_print', 'printing', 'packed', 'shipped', 'delivered', 'preorders', 'late', 'cancelled', 'unpaid'];
 
     public function __construct(private PrintOrders $orders)
     {
@@ -47,6 +50,7 @@ class AdminPrintJobsController extends Controller
         return $this->success([
             'stage' => $stage,
             'counts' => $counts,
+            'checks' => collect(PrintOrders::checks())->map(fn ($label, $key) => ['key' => $key, 'label' => $label])->values(),
             'jobs' => collect($page->items())->map(fn (Order $o) => $this->job($o))->all(),
             'page' => $page->currentPage(),
             'last_page' => $page->lastPage(),
@@ -96,14 +100,78 @@ class AdminPrintJobsController extends Controller
         return $this->act($request, $id, fn (Order $o) => $this->orders->startPrinting($o), 'Printing started. The reader has been emailed.');
     }
 
+    /**
+     * The quality check: every box ticked and a photo of the checked copies, packed and labelled, to pass.
+     * Failing records what was wrong; the copies are reprinted and checked again.
+     */
+    public function check(Request $request, int $id): JsonResponse
+    {
+        $v = Validator::make($request->all(), [
+            'result' => 'required|in:pass,fail',
+            'checks' => 'sometimes|array',
+            'photo' => 'nullable|file|mimes:jpg,jpeg,png,webp,heic|max:12288',
+            'note' => 'nullable|string|max:500',
+        ], [
+            'photo.mimes' => 'The photo must be a JPG, PNG, WEBP or HEIC picture.',
+            'photo.max' => 'The photo is too large. The most we accept is 12 MB.',
+        ]);
+        if ($v->fails()) {
+            return $this->error($v->errors()->first(), 422, $v->errors());
+        }
+        $order = $this->find($id);
+        if (! $order) {
+            return $this->error('Order not found.', 404);
+        }
+        $passed = $request->input('result') === 'pass';
+        $ticked = collect((array) $request->input('checks', []))->map(fn ($v) => filter_var($v, FILTER_VALIDATE_BOOLEAN))->all();
+
+        $photoKey = null;
+        if ($passed && $request->hasFile('photo')) {
+            try {
+                $file = $request->file('photo');
+                $photoKey = Storage::disk('s3')->putFileAs("print/qc/{$order->id}", $file, Str::uuid() . '.' . strtolower($file->getClientOriginalExtension() ?: 'jpg'));
+            } catch (\Throwable $e) {
+                Log::error('Could not save the quality check photo', ['order' => $order->id, 'error' => $e->getMessage()]);
+
+                return $this->error('The photo could not be saved just now. Please try again.', 502);
+            }
+        }
+
+        return $this->act($request, $id, fn (Order $o) => $this->orders->qualityCheck($o, $passed, $ticked, $photoKey, trim((string) $request->input('note')) ?: null, $request->user()?->id),
+            $passed ? 'Checked and packed. It can be shipped now.' : 'Recorded. Reprint the copies and check them again.');
+    }
+
+    /** A short-lived link to the quality check photo. */
+    public function photo(int $id): JsonResponse
+    {
+        $order = $this->find($id);
+        $key = $order?->print_meta['qc']['photo_key'] ?? null;
+        if (! $key) {
+            return $this->error('This order has no quality check photo.', 404);
+        }
+        try {
+            return $this->success(['url' => Storage::disk('s3')->temporaryUrl($key, now()->addMinutes(self::LINK_MINUTES))]);
+        } catch (\Throwable $e) {
+            return $this->error('The photo could not be opened just now. Please try again.', 502);
+        }
+    }
+
     public function ship(Request $request, int $id): JsonResponse
     {
-        $v = Validator::make($request->all(), ['note' => 'nullable|string|max:255'], ['note.max' => 'Keep the delivery note under 255 characters.']);
+        $v = Validator::make($request->all(), [
+            'courier' => 'nullable|string|max:80',
+            'tracking' => 'nullable|string|max:80',
+            'tracking_url' => 'nullable|url:https,http|max:500',
+            'note' => 'nullable|string|max:150',
+        ], [
+            'note.max' => 'Keep the delivery note under 150 characters.',
+            'tracking_url.url' => 'The tracking link must be a full web address, starting with https://',
+        ]);
         if ($v->fails()) {
             return $this->error($v->errors()->first(), 422, $v->errors());
         }
 
-        return $this->act($request, $id, fn (Order $o) => $this->orders->shipped($o, trim((string) $request->input('note')) ?: null), 'Marked as shipped. The reader has been emailed.');
+        return $this->act($request, $id, fn (Order $o) => $this->orders->shipped($o, $request->only(['courier', 'tracking', 'tracking_url', 'note'])), 'Marked as shipped. The reader has been told.');
     }
 
     public function deliver(Request $request, int $id): JsonResponse
@@ -146,9 +214,14 @@ class AdminPrintJobsController extends Controller
 
     private function stage(Builder $q, string $stage): Builder
     {
+        $today = now()->toDateString();
+
         return match ($stage) {
-            'to_print' => $q->where('status', 'paid'),
-            'printing' => $q->where('status', 'processing')->whereNull('shipped_at'),
+            'to_print' => $q->where('status', 'paid')->where(fn (Builder $w) => $w->whereNull('ships_from')->orWhere('ships_from', '<=', $today)),
+            'preorders' => $q->where('status', 'paid')->where('ships_from', '>', $today),
+            'printing' => $q->where('status', 'processing')->whereNull('shipped_at')->whereNull('qc_passed_at'),
+            'packed' => $q->where('status', 'processing')->whereNull('shipped_at')->whereNotNull('qc_passed_at'),
+            'late' => $q->whereIn('id', PrintOrders::late()->pluck('id')),
             'shipped' => $q->where('status', 'processing')->whereNotNull('shipped_at'),
             'delivered' => $q->where('status', 'completed'),
             'cancelled' => $q->where('status', 'cancelled'),
@@ -159,12 +232,25 @@ class AdminPrintJobsController extends Controller
     private function job(Order $o): array
     {
         $a = $o->deliveryAddress;
+        $meta = $o->print_meta ?? [];
+        $due = PrintOrders::dueBy($o);
 
         return [
             'id' => $o->id,
             'tracking_number' => $o->tracking_number,
             'status' => $o->status,
+            'kind' => $o->print_kind ? ($meta['proof'] ?? false ? 'proof' : 'author') : (($meta['organisation'] ?? null) ? 'group' : 'reader'),
+            'organisation' => $meta['organisation'] ?? null,
             'placed_at' => $o->created_at?->toIso8601String(),
+            'paid_at' => $o->paid_at?->toIso8601String(),
+            'ships_from' => $o->ships_from?->toDateString(),
+            'due_by' => $due?->toIso8601String(),
+            'late' => $due !== null && in_array($o->status, ['paid', 'processing'], true) && $due->isPast(),
+            'qc' => $o->qc_passed_at ? ['at' => $o->qc_passed_at->toIso8601String(), 'note' => $meta['qc']['note'] ?? null, 'has_photo' => ! empty($meta['qc']['photo_key'])] : null,
+            'qc_failures' => collect($meta['qc_log'] ?? [])->map(fn ($f) => ['at' => $f['at'] ?? null, 'note' => $f['note'] ?? null])->values()->all(),
+            'courier' => $meta['courier'] ?? null,
+            'courier_tracking' => $meta['courier_tracking'] ?? null,
+            'tracking_url' => $meta['tracking_url'] ?? null,
             'shipped_at' => $o->shipped_at?->toIso8601String(),
             'shipping_note' => $o->shipping_note,
             'delivered_at' => $o->delivered_at?->toIso8601String(),
@@ -172,6 +258,7 @@ class AdminPrintJobsController extends Controller
             'cancel_reason' => $o->cancel_reason,
             'total' => (float) $o->total_amount,
             'delivery_fee' => (float) $o->shipping_cost,
+            'parcels' => (int) ($meta['parcels'] ?? 1),
             'reader' => ['name' => $o->user?->name, 'email' => $o->user?->email],
             'deliver_to' => [
                 'name' => $o->contact_name, 'phone' => $o->contact_phone,

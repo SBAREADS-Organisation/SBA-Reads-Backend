@@ -47,8 +47,29 @@ return [
             'Kwara', 'Lagos', 'Nasarawa', 'Niger', 'Ogun', 'Ondo', 'Osun', 'Oyo', 'Plateau', 'Rivers', 'Sokoto', 'Taraba', 'Yobe', 'Zamfara'],
     ],
 
-    // Most copies of a paperback in one order.
+    // Most copies of a paperback in one order; a school, church or other group can order more.
     'max_copies' => 10,
+    'bulk_max_copies' => 200,
+    // Authors buying their own copies (or one proof copy before going on sale), at print cost.
+    'author_max_copies' => 500,
+    // Delivery is charged per parcel of up to this many copies.
+    'copies_per_parcel' => 10,
+
+    // Discount codes can take at most this much off; the price never drops below what covers printing.
+    'discount_max_percent' => 90,
+    // Authors may give affiliates up to this share of their own earnings on each copy.
+    'affiliate_max_percent' => 50,
+
+    // What the hub checks on every order before it is packed and shipped.
+    'qc_checks' => [
+        'copies' => 'The right number of copies, all of the right book',
+        'pages' => 'Every page is there, in order, with nothing blank by mistake',
+        'print' => 'Print is clear and sharp: no smudges, streaks or faded pages',
+        'cover' => 'Cover is straight, colours look right, nothing important is cut off',
+        'trim' => 'Trimmed square at the right size, no torn or folded pages',
+        'binding' => 'Binding holds when the book is opened wide',
+        'packed' => 'Wrapped, packed and labelled with the name, phone number and address',
+    ],
 
     // Card payment fee taken by Paystack (local cards): a percentage plus a flat fee, the flat fee
     // waived below a threshold, and capped. It comes off before the profit is shared.

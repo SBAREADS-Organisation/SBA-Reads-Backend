@@ -68,3 +68,6 @@ Schedule::command('ledger:sync --check')->dailyAt('02:30')->withoutOverlapping()
 // Wallets: every morning, check the Paystack balance covers what authors are owed.
 Schedule::command('wallet:check-balance')->dailyAt('07:00')->withoutOverlapping()
     ->onFailure(fn () => CreatorAlerts::send('The daily wallet balance check failed'));
+
+// Paperback orders past the promised delivery time: the team is told once per order.
+Schedule::command('print:late-orders')->hourly()->withoutOverlapping();

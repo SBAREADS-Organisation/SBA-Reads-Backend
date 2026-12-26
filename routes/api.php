@@ -407,6 +407,11 @@ Route::middleware(['auth:sanctum', 'throttle:60,1'])->prefix('print')->controlle
 // Readers: the paperback for a book (public), and ordering it.
 Route::middleware('throttle:120,1')->get('print/books/{bookId}', [\App\Http\Controllers\Print\PrintShopController::class, 'offer'])->where('bookId', '[0-9]+');
 Route::middleware(['auth:sanctum', 'throttle:20,1'])->post('print/checkout', [\App\Http\Controllers\Print\PrintShopController::class, 'checkout']);
+Route::middleware(['auth:sanctum', 'throttle:30,1'])->post('print/discount', [\App\Http\Controllers\Print\PrintShopController::class, 'discount']);
+Route::middleware(['auth:sanctum', 'throttle:60,1'])->get('print/affiliate', [\App\Http\Controllers\Print\PrintShopController::class, 'affiliate']);
+Route::middleware(['auth:sanctum', 'throttle:60,1'])->get('print/orders/{id}/invoice', [\App\Http\Controllers\Print\PrintShopController::class, 'invoice'])->where('id', '[0-9]+');
+Route::middleware(['auth:sanctum', 'throttle:30,1'])->get('print/cover-template', [\App\Http\Controllers\Print\PrintController::class, 'coverTemplate']);
+Route::middleware(['auth:sanctum', 'throttle:30,1'])->get('print/barcode', [\App\Http\Controllers\Print\PrintController::class, 'barcode']);
 
 Route::middleware(['auth:sanctum', 'throttle:60,1'])->prefix('author/print')->controller(\App\Http\Controllers\Print\AuthorPrintController::class)->group(function () {
     Route::get('editions', 'index');
@@ -418,12 +423,25 @@ Route::middleware(['auth:sanctum', 'throttle:60,1'])->prefix('author/print')->co
     Route::post('editions/{id}/price', 'price')->where('id', '[0-9]+');
     Route::post('editions/{id}/publish', 'publish')->where('id', '[0-9]+');
     Route::post('editions/{id}/pause', 'pause')->where('id', '[0-9]+');
+    Route::post('editions/{id}/isbn', 'isbn')->where('id', '[0-9]+');
+    Route::post('editions/{id}/settings', 'settings')->where('id', '[0-9]+');
+    Route::get('editions/{id}/discounts', 'discounts')->where('id', '[0-9]+');
+    Route::post('editions/{id}/discounts', 'createDiscount')->where('id', '[0-9]+');
+    Route::post('discounts/{discountId}', 'updateDiscount')->where('discountId', '[0-9]+');
+    Route::delete('discounts/{discountId}', 'deleteDiscount')->where('discountId', '[0-9]+');
+    Route::get('editions/{id}/copies', 'copiesQuote')->where('id', '[0-9]+');
+    Route::post('editions/{id}/copies', 'orderCopies')->middleware('throttle:20,1')->where('id', '[0-9]+');
+    Route::get('report', 'report');
 });
 
 Route::middleware(['auth:sanctum', 'role:admin,superadmin,manager'])->prefix('admin/print')->controller(\App\Http\Controllers\Print\AdminPrintController::class)->group(function () {
     Route::get('settings', 'settings');
     Route::post('settings', 'saveSettings');
     Route::get('books/{id}/manuscript', 'manuscript')->where('id', '[0-9]+');
+    Route::get('isbns', 'isbns');
+    Route::post('isbns', 'addIsbns');
+    Route::delete('isbns/{isbn}', 'deleteIsbn')->where('isbn', '[0-9]{13}');
+    Route::get('report', 'report');
 });
 
 // The printing hub's paperback orders.
@@ -431,6 +449,8 @@ Route::middleware(['auth:sanctum', 'role:admin,superadmin,manager', 'throttle:12
     Route::get('/', 'index');
     Route::get('{id}/files', 'files')->where('id', '[0-9]+');
     Route::post('{id}/start', 'start')->where('id', '[0-9]+');
+    Route::post('{id}/check', 'check')->where('id', '[0-9]+');
+    Route::get('{id}/photo', 'photo')->where('id', '[0-9]+');
     Route::post('{id}/ship', 'ship')->where('id', '[0-9]+');
     Route::post('{id}/deliver', 'deliver')->where('id', '[0-9]+');
     Route::post('{id}/cancel', 'cancel')->where('id', '[0-9]+');

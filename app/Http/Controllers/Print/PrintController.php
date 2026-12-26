@@ -46,7 +46,7 @@ class PrintController extends Controller
                     . config('print.margin') . ' mm, all fonts embedded, pictures at ' . config('print.dpi') . ' dpi, black and white inside.',
                 'cover' => 'One wraparound PDF (back, spine and front) with ' . config('print.bleed') . ' mm extra on every edge, text at least '
                     . config('print.safe_zone') . ' mm from the edges, ' . config('print.dpi') . ' dpi. Spine text only from '
-                    . config('print.spine_text_min_pages') . ' pages. Leave the bottom right of the back cover clear for the barcode.',
+                    . config('print.spine_text_min_pages') . ' pages. Leave the bottom right of the back cover clear for the barcode. Download the cover template to design over it.',
             ],
             'delivery' => 'Nigeria only for now. Lagos within 72 hours; elsewhere 5–7 business days.',
             'ready' => $this->pricing->configured(),
@@ -89,6 +89,63 @@ class PrintController extends Controller
             'minimum_price' => $minimum,
             'split' => $this->pricing->split($pages, $price),
             'dimensions' => $this->pricing->dimensions((string) $request->input('size'), $pages),
+        ]);
+    }
+
+    /**
+     * The cover template PDF: for one of the author's paperbacks (edition_id), or for any size and page count.
+     * With an ISBN the barcode is drawn in place.
+     */
+    public function coverTemplate(Request $request)
+    {
+        if ($closed = $this->closed($request)) {
+            return $closed;
+        }
+        $edition = $request->filled('edition_id')
+            ? \App\Models\PrintEdition::with('book')->where('user_id', $request->user()->id)->find($request->integer('edition_id'))
+            : null;
+        if ($request->filled('edition_id') && ! $edition) {
+            return $this->error('Paperback not found.', 404);
+        }
+        $data = $edition ? ['size' => $edition->size, 'pages' => $edition->pages, 'isbn' => $request->input('isbn', $edition->isbn)] : $request->only(['size', 'pages', 'isbn']);
+        $v = Validator::make($data, [
+            'size' => 'required|in:' . implode(',', array_keys(config('print.sizes'))),
+            'pages' => 'required|integer|min:' . config('print.min_pages') . '|max:' . config('print.max_pages'),
+            'isbn' => 'nullable|string|max:20',
+        ], [
+            'pages.required' => 'Upload the inside pages first: the spine width depends on the number of pages.',
+            'pages.min' => 'A printed book needs at least :min pages.',
+            'pages.max' => 'A printed book can have at most :max pages.',
+        ]);
+        if ($v->fails()) {
+            return $this->error($v->errors()->first(), 422, $v->errors());
+        }
+        $isbn = null;
+        if (! empty($data['isbn'])) {
+            $isbn = \App\Services\Print\CoverTemplate::isbn13($data['isbn']);
+            if (! $isbn) {
+                return $this->error('That ISBN is not valid. Check the 10 or 13 digits.', 422);
+            }
+        }
+        $template = app(\App\Services\Print\CoverTemplate::class)->pdf($data['size'], (int) $data['pages'], $isbn, $edition?->book?->title);
+        $name = 'cover-template-' . $data['size'] . '-' . (int) $data['pages'] . 'pages.pdf';
+
+        return response($template, 200, ['Content-Type' => 'application/pdf', 'Content-Disposition' => 'attachment; filename="' . $name . '"']);
+    }
+
+    /** The ISBN barcode on its own (SVG, real size), to place on a cover designed elsewhere. */
+    public function barcode(Request $request)
+    {
+        if ($closed = $this->closed($request)) {
+            return $closed;
+        }
+        $isbn = \App\Services\Print\CoverTemplate::isbn13((string) $request->query('isbn'));
+        if (! $isbn) {
+            return $this->error('That ISBN is not valid. Check the 10 or 13 digits.', 422);
+        }
+
+        return response(app(\App\Services\Print\CoverTemplate::class)->barcodeSvg($isbn), 200, [
+            'Content-Type' => 'image/svg+xml', 'Content-Disposition' => 'attachment; filename="isbn-' . $isbn . '.svg"',
         ]);
     }
 }

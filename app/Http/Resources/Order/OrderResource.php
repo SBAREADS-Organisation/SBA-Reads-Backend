@@ -29,6 +29,12 @@ class OrderResource extends JsonResource
             'cancel_reason'    => $this->cancel_reason,
             'channel'          => $this->channel,
             'shipping_cost'    => $this->shipping_cost,
+            // Paperbacks: courier and tracking link, a pre-order's print date, and the group it was ordered for.
+            'courier'          => $this->print_meta['courier'] ?? null,
+            'tracking_url'     => $this->print_meta['tracking_url'] ?? null,
+            'ships_from'       => $this->ships_from?->toDateString(),
+            'packed_at'        => $this->qc_passed_at,
+            'organisation'     => $this->print_meta['organisation'] ?? null,
             'created_at'       => $this->created_at,
             'updated_at'       => $this->updated_at,
             'items'            => $this->items->map(function ($item) {
@@ -38,6 +44,7 @@ class OrderResource extends JsonResource
                     'unit_price'  => $item->unit_price,
                     'total_price' => $item->total_price,
                     'format'      => $item->format_name,
+                    'discount'    => $item->discount_amount ?? 0,
                     'book'        => new BookResource($item->book),
                 ];
             }),

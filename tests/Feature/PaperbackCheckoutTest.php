@@ -186,7 +186,7 @@ class PaperbackCheckoutTest extends TestCase
     {
         $this->setDelivery();
         $this->order(['state' => 'Accra'])->assertStatus(422)->assertJsonPath('error', 'Choose the state in Nigeria where the book should be delivered.');
-        $this->order(['quantity' => 11])->assertStatus(422)->assertJsonPath('error', 'You can order up to 10 copies at a time.');
+        $this->order(['quantity' => 11])->assertStatus(422)->assertJsonPath('error', 'You can order up to 10 copies at a time. Ordering for a school, church or other group? Add its name to order more.');
         $this->order(['contact_phone' => 'call me'])->assertStatus(422);
         $this->order(['edition_id' => 999999])->assertStatus(422)->assertJsonPath('error', 'This paperback is not on sale right now.');
 
@@ -297,6 +297,11 @@ class PaperbackCheckoutTest extends TestCase
         $this->hub("{$order->id}/start")->assertStatus(422);
         $this->hub('', ['stage' => 'printing'])->assertJsonPath('data.counts.printing', 1)->assertJsonPath('data.counts.to_print', 0);
 
+        // Nothing ships before the quality check.
+        $this->hub("{$order->id}/ship", ['note' => 'GIG Logistics, waybill 12345'])->assertStatus(422)->assertJsonPath('error', 'Check and pack this order before shipping it.');
+        \Illuminate\Support\Facades\Storage::fake('s3');
+        $this->hub("{$order->id}/check", ['result' => 'pass', 'checks' => array_fill_keys(array_keys(config('print.qc_checks')), true),
+            'photo' => \Illuminate\Http\UploadedFile::fake()->image('packed.jpg')])->assertOk();
         $this->hub("{$order->id}/ship", ['note' => 'GIG Logistics, waybill 12345'])->assertOk();
         $this->assertNotNull($order->fresh()->shipped_at);
         Mail::assertSent(GenericAppNotification::class, fn ($m) => $m->title === 'Your paperback is on its way' && str_contains($m->body, 'waybill 12345') && str_contains($m->body, '5–7 business days'));

@@ -29,11 +29,16 @@ class OrderItem extends Model
         'print_edition_id',
         'unit_print_cost',
         'print_files',
+        'discount_amount',
+        'affiliate_user_id',
+        'affiliate_amount',
     ];
 
     protected $casts = [
         'unit_price' => 'float',
         'print_files' => 'array',
+        'discount_amount' => 'float',
+        'affiliate_amount' => 'float',
         'total_price' => 'float',
         'author_payout_amount' => 'float',
         'platform_fee_amount' => 'float',

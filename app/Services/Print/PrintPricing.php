@@ -71,6 +71,30 @@ class PrintPricing
         ];
     }
 
+    /** Delivery for a number of copies: the fee is charged per parcel (10 copies to a parcel by default). */
+    public function deliveryFor(string $state, int $copies): ?array
+    {
+        $delivery = $this->delivery($state);
+        if (! $delivery) {
+            return null;
+        }
+        $parcels = max(1, (int) ceil($copies / max(1, (int) config('print.copies_per_parcel'))));
+
+        return ['parcels' => $parcels, 'fee' => round($delivery['fee'] * $parcels, 2)] + $delivery;
+    }
+
+    /** The lowest price, to the naira, that still pays for printing and the card fee (where a discount stops). */
+    public function breakEven(int $pages): float
+    {
+        $cost = $this->printCost($pages);
+        $price = ceil($cost);
+        while ($price - $cost - $this->paymentFee($price) < 0) {
+            $price += 1;
+        }
+
+        return (float) $price;
+    }
+
     public function configured(): bool
     {
         return ! in_array(null, array_intersect_key($this->settings(), array_flip(self::COSTS)), true);

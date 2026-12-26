@@ -15,6 +15,7 @@ class PrintEdition extends Model
     protected $fillable = [
         'book_id', 'user_id', 'size', 'pages', 'interior_key', 'interior_check', 'cover_key', 'cover_check',
         'price', 'isbn', 'status', 'terms_accepted_at', 'published_at',
+        'release_at', 'affiliate_percent', 'isbn_source',
     ];
 
     protected $casts = [
@@ -24,6 +25,8 @@ class PrintEdition extends Model
         'price' => 'decimal:2',
         'terms_accepted_at' => 'datetime',
         'published_at' => 'datetime',
+        'release_at' => 'datetime',
+        'affiliate_percent' => 'integer',
     ];
 
     public function book(): BelongsTo
@@ -34,6 +37,17 @@ class PrintEdition extends Model
     public function author(): BelongsTo
     {
         return $this->belongsTo(User::class, 'user_id');
+    }
+
+    /** A pre-order: readers can order now and copies are printed from the release date. */
+    public function isPreorder(): bool
+    {
+        return $this->release_at !== null && $this->release_at->isFuture();
+    }
+
+    public function discounts(): \Illuminate\Database\Eloquent\Relations\HasMany
+    {
+        return $this->hasMany(PrintDiscount::class);
     }
 
     public function interiorPassed(): bool

@@ -121,6 +121,11 @@ class OrderTest extends TestCase
             'delivered_at' => 'datetime',
             'shipped_at' => 'datetime',
             'refunded_at' => 'datetime',
+            'paid_at' => 'datetime',
+            'ships_from' => 'date',
+            'qc_passed_at' => 'datetime',
+            'late_alerted_at' => 'datetime',
+            'print_meta' => 'array',
         ];
 
         $this->assertEquals($expectedCasts, $order->getCasts());

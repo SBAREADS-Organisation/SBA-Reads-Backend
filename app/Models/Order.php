@@ -40,6 +40,12 @@ class Order extends Model
         'shipping_note',
         'refunded_at',
         'cancel_reason',
+        'paid_at',
+        'ships_from',
+        'qc_passed_at',
+        'late_alerted_at',
+        'print_kind',
+        'print_meta',
     ];
 
     /** Orders placed in the website's SBA Reads Bookstore. */
@@ -61,6 +67,11 @@ class Order extends Model
             'delivered_at' => 'datetime',
             'shipped_at' => 'datetime',
             'refunded_at' => 'datetime',
+            'paid_at' => 'datetime',
+            'ships_from' => 'date',
+            'qc_passed_at' => 'datetime',
+            'late_alerted_at' => 'datetime',
+            'print_meta' => 'array',
         ];
     }
 

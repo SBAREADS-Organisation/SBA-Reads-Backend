@@ -77,7 +77,19 @@ class AuthorPrintController extends Controller
             'editions' => $editions->map(fn ($e) => $this->present($e))->values(),
             'books' => $this->eligibleBooks($request)->map(fn ($b) => ['id' => $b->id, 'title' => $b->title, 'cover' => $b->cover_image['public_url'] ?? null])->values(),
             'ready' => $this->pricing->configured(),
-        ]);
+        ] + $this->limits());
+    }
+
+    /** What the author's paperback pages need to know: ISBN service, limits and where we deliver. */
+    private function limits(): array
+    {
+        return [
+            'isbn_service' => self::isbnServiceOn(),
+            'affiliate_max_percent' => (int) config('print.affiliate_max_percent'),
+            'discount_max_percent' => (int) config('print.discount_max_percent'),
+            'author_max_copies' => (int) config('print.author_max_copies'),
+            'states' => config('print.delivery.states'),
+        ];
     }
 
     public function show(Request $request, int $id): JsonResponse
@@ -87,7 +99,7 @@ class AuthorPrintController extends Controller
         }
         $edition = $this->mine($request, $id);
 
-        return $edition ? $this->success(['edition' => $this->present($edition)]) : $this->error('Paperback not found.', 404);
+        return $edition ? $this->success(['edition' => $this->present($edition)] + $this->limits()) : $this->error('Paperback not found.', 404);
     }
 
     public function store(Request $request): JsonResponse
@@ -303,7 +315,9 @@ class AuthorPrintController extends Controller
 
         $edition->update([
             'status' => PrintEdition::LIVE,
-            'isbn' => $request->filled('isbn') ? preg_replace('/[^0-9Xx]/', '', $request->input('isbn')) : $edition->isbn,
+            // An ISBN from SBA Reads stays with the book.
+            'isbn' => $edition->isbn_source !== 'sba' && $request->filled('isbn') ? preg_replace('/[^0-9Xx]/', '', $request->input('isbn')) : $edition->isbn,
+            'isbn_source' => $edition->isbn_source === 'sba' ? 'sba' : ($request->filled('isbn') ? 'author' : $edition->isbn_source),
             'terms_accepted_at' => now(),
             'published_at' => $edition->published_at ?? now(),
         ]);
@@ -326,6 +340,293 @@ class AuthorPrintController extends Controller
         }
 
         return $this->success(['edition' => $this->present($edition->fresh('book'))], 'Sales paused. Orders already placed are still printed and delivered.');
+    }
+
+    /** ISBN service: SBA Reads gives authors an ISBN from the ones it bought, when the team switches it on. */
+    public static function isbnServiceOn(): bool
+    {
+        return filter_var(\App\Models\AppSetting::get('print.isbn_service', false), FILTER_VALIDATE_BOOLEAN)
+            && \App\Models\PrintIsbn::whereNull('print_edition_id')->exists();
+    }
+
+    /**
+     * Sets the paperback's ISBN before the cover is made (so its barcode can go on the cover): the author's own,
+     * or one from SBA Reads. An SBA Reads ISBN can't be swapped for another once given.
+     */
+    public function isbn(Request $request, int $id): JsonResponse
+    {
+        if ($closed = $this->closed($request)) {
+            return $closed;
+        }
+        $edition = $this->mine($request, $id);
+        if (! $edition) {
+            return $this->error('Paperback not found.', 404);
+        }
+        if ($edition->isbn_source === 'sba') {
+            return $this->error('This paperback already has an ISBN from SBA Reads: ' . $edition->isbn . '.', 409);
+        }
+        if ($edition->status === PrintEdition::LIVE) {
+            return $this->error('Pause sales of this paperback before changing its ISBN.', 409);
+        }
+        if ($request->boolean('from_sba')) {
+            if (! self::isbnServiceOn()) {
+                return $this->error('SBA Reads ISBNs are not available just now. You can use your own ISBN, or none.', 422);
+            }
+            $isbn = \Illuminate\Support\Facades\DB::transaction(function () use ($edition) {
+                $free = \App\Models\PrintIsbn::whereNull('print_edition_id')->orderBy('id')->lockForUpdate()->first();
+                if (! $free) {
+                    return null;
+                }
+                $free->update(['print_edition_id' => $edition->id, 'assigned_at' => now()]);
+                $edition->update(['isbn' => $free->isbn, 'isbn_source' => 'sba']);
+
+                return $free->isbn;
+            });
+            if (! $isbn) {
+                return $this->error('SBA Reads ISBNs have run out for now. You can use your own ISBN, or none.', 422);
+            }
+            Log::info('SBA Reads ISBN given to a paperback', ['edition' => $edition->id, 'isbn' => $isbn]);
+
+            return $this->success(['edition' => $this->present($edition->fresh('book'))], 'Your ISBN is ' . $isbn . '. Download the cover template again: the barcode is now in place.');
+        }
+        $value = trim((string) $request->input('isbn'));
+        if ($value !== '' && ! self::validIsbn($value)) {
+            return $this->error('That ISBN is not valid. Check the 10 or 13 digits, or leave it empty.', 422);
+        }
+        $edition->update(['isbn' => $value === '' ? null : preg_replace('/[^0-9Xx]/', '', $value), 'isbn_source' => $value === '' ? null : 'author']);
+
+        return $this->success(['edition' => $this->present($edition->fresh('book'))], $value === '' ? 'ISBN removed.' : 'ISBN saved.');
+    }
+
+    /** Pre-order release date and the affiliate share. Both can change while the paperback is on sale. */
+    public function settings(Request $request, int $id): JsonResponse
+    {
+        if ($closed = $this->closed($request)) {
+            return $closed;
+        }
+        $edition = $this->mine($request, $id);
+        if (! $edition) {
+            return $this->error('Paperback not found.', 404);
+        }
+        $max = (int) config('print.affiliate_max_percent');
+        $v = Validator::make($request->all(), [
+            'release_at' => 'sometimes|nullable|date|after:now|before:+1 year',
+            'affiliate_percent' => 'sometimes|integer|min:0|max:' . $max,
+        ], [
+            'release_at.after' => 'The release date must be in the future. Clear it to sell straight away.',
+            'release_at.before' => 'Pre-orders can open up to a year ahead.',
+            'affiliate_percent.max' => 'Affiliates can get up to ' . $max . '% of your share.',
+        ]);
+        if ($v->fails()) {
+            return $this->error($v->errors()->first(), 422, $v->errors());
+        }
+        $edition->update($v->validated());
+
+        return $this->success(['edition' => $this->present($edition->fresh('book'))], 'Saved.');
+    }
+
+    public function discounts(Request $request, int $id): JsonResponse
+    {
+        if ($closed = $this->closed($request)) {
+            return $closed;
+        }
+        $edition = $this->mine($request, $id);
+        if (! $edition) {
+            return $this->error('Paperback not found.', 404);
+        }
+
+        return $this->success(['discounts' => $edition->discounts()->latest()->get()->map(fn ($d) => $this->discount($edition, $d))->values()]);
+    }
+
+    public function createDiscount(Request $request, int $id): JsonResponse
+    {
+        if ($closed = $this->closed($request)) {
+            return $closed;
+        }
+        $edition = $this->mine($request, $id);
+        if (! $edition) {
+            return $this->error('Paperback not found.', 404);
+        }
+        $max = (int) config('print.discount_max_percent');
+        $request->merge(['code' => strtoupper(trim((string) $request->input('code')))]);
+        $v = Validator::make($request->all(), [
+            'code' => ['required', 'string', 'min:3', 'max:40', 'regex:/^[A-Z0-9_-]+$/', 'unique:print_discounts,code'],
+            'percent' => 'required|integer|min:1|max:' . $max,
+            'max_uses' => 'nullable|integer|min:1|max:100000',
+            'expires_at' => 'nullable|date|after:now',
+        ], [
+            'code.regex' => 'Use letters, numbers, dashes and underscores only.',
+            'code.unique' => 'That code is taken. Try another.',
+            'percent.max' => 'A paperback discount can be up to ' . $max . '%.',
+            'expires_at.after' => 'The end date must be in the future.',
+        ]);
+        if ($v->fails()) {
+            return $this->error($v->errors()->first(), 422, $v->errors());
+        }
+        $d = $edition->discounts()->create($v->validated() + ['active' => true]);
+
+        return $this->success(['discount' => $this->discount($edition, $d)], 'Discount code ' . $d->code . ' created.', 201);
+    }
+
+    public function updateDiscount(Request $request, int $discountId): JsonResponse
+    {
+        if ($closed = $this->closed($request)) {
+            return $closed;
+        }
+        $d = \App\Models\PrintDiscount::with('edition')->find($discountId);
+        if (! $d || $d->edition?->user_id !== $request->user()->id) {
+            return $this->error('Discount code not found.', 404);
+        }
+        $v = Validator::make($request->all(), [
+            'active' => 'sometimes|boolean',
+            'max_uses' => 'sometimes|nullable|integer|min:1|max:100000',
+            'expires_at' => 'sometimes|nullable|date',
+        ]);
+        if ($v->fails()) {
+            return $this->error($v->errors()->first(), 422, $v->errors());
+        }
+        $d->update($v->validated());
+
+        return $this->success(['discount' => $this->discount($d->edition, $d->fresh())], 'Saved.');
+    }
+
+    public function deleteDiscount(Request $request, int $discountId): JsonResponse
+    {
+        if ($closed = $this->closed($request)) {
+            return $closed;
+        }
+        $d = \App\Models\PrintDiscount::with('edition')->find($discountId);
+        if (! $d || $d->edition?->user_id !== $request->user()->id) {
+            return $this->error('Discount code not found.', 404);
+        }
+        $d->delete();
+
+        return $this->success(null, 'Discount code deleted.');
+    }
+
+    private function discount(PrintEdition $edition, \App\Models\PrintDiscount $d): array
+    {
+        $price = $edition->price !== null && $edition->pages && $this->pricing->configured()
+            ? app(\App\Services\Print\PrintOrders::class)->applyDiscount($edition, $d->code)
+            : null;
+        $breakEven = $edition->pages && $this->pricing->configured() ? $this->pricing->breakEven($edition->pages) : null;
+        $wanted = $edition->price !== null ? round((float) $edition->price * (100 - $d->percent) / 100, 2) : null;
+
+        return [
+            'id' => $d->id, 'code' => $d->code, 'percent' => $d->percent, 'max_uses' => $d->max_uses, 'used' => $d->used_count,
+            'expires_at' => $d->expires_at?->toIso8601String(), 'active' => $d->active, 'problem' => $d->problem(),
+            'price' => is_array($price) ? $price['price'] : $wanted,
+            // A deep discount stops at the price that still pays for printing; the author earns nothing on those copies.
+            'capped' => $breakEven !== null && $wanted !== null && $wanted < $breakEven,
+            'you_earn' => is_array($price) && $edition->pages ? $this->pricing->split($edition->pages, $price['price'])['author'] : null,
+        ];
+    }
+
+    /** What author (or proof) copies would cost, delivered to a state. */
+    public function copiesQuote(Request $request, int $id): JsonResponse
+    {
+        if ($closed = $this->closed($request)) {
+            return $closed;
+        }
+        $edition = $this->mine($request, $id);
+        if (! $edition) {
+            return $this->error('Paperback not found.', 404);
+        }
+        $v = Validator::make($request->query(), [
+            'quantity' => 'required|integer|min:1|max:' . config('print.author_max_copies'),
+            'state' => 'required|string|in:' . implode(',', config('print.delivery.states')),
+        ]);
+        if ($v->fails()) {
+            return $this->error($v->errors()->first(), 422, $v->errors());
+        }
+        if (! $edition->pages || ! $this->pricing->canSell()) {
+            return $this->error('Printing and delivery prices are not set up yet. Please try again soon.', 503);
+        }
+        $q = (int) $request->query('quantity');
+        $unit = $this->pricing->printCost($edition->pages);
+        $delivery = $this->pricing->deliveryFor($request->query('state'), $q);
+        $subtotal = round($unit * $q, 2);
+        $fee = $this->pricing->paymentFee(round($subtotal + $delivery['fee'], 2));
+
+        return $this->success([
+            'quantity' => $q, 'unit_price' => $unit, 'subtotal' => $subtotal, 'delivery' => $delivery['fee'], 'parcels' => $delivery['parcels'],
+            'delivery_time' => $delivery['time'], 'card_fee' => $fee, 'total' => round($subtotal + $delivery['fee'] + $fee, 2),
+            'proof' => $edition->status !== PrintEdition::LIVE,
+        ]);
+    }
+
+    /** The author orders copies of their own paperback at print cost (a proof copy before it goes on sale). */
+    public function orderCopies(Request $request, int $id): JsonResponse
+    {
+        if ($closed = $this->closed($request)) {
+            return $closed;
+        }
+        $edition = $this->mine($request, $id);
+        if (! $edition) {
+            return $this->error('Paperback not found.', 404);
+        }
+        $v = Validator::make($request->all(), [
+            'quantity' => 'required|integer|min:1|max:' . config('print.author_max_copies'),
+            'contact_name' => 'required|string|max:255',
+            'contact_phone' => ['required', 'string', 'max:20', 'regex:/^\+?[0-9 ()-]{7,20}$/'],
+            'address' => 'required|string|max:500',
+            'city' => 'required|string|max:100',
+            'state' => 'required|string|in:' . implode(',', config('print.delivery.states')),
+        ], [
+            'quantity.max' => 'You can order up to ' . config('print.author_max_copies') . ' copies at a time.',
+            'contact_phone.regex' => 'Please enter a valid phone number, for example 0801 234 5678.',
+            'state.in' => 'Choose the state in Nigeria where the books should be delivered.',
+        ]);
+        if ($v->fails()) {
+            return $this->error($v->errors()->first(), 422, $v->errors());
+        }
+        try {
+            $result = app(\App\Services\Print\PrintOrders::class)->authorCopies($request->user(), $edition, $v->validated());
+        } catch (\App\Services\Print\PrintOrderException $e) {
+            return $this->error($e->getMessage(), 422);
+        }
+
+        return $this->success([
+            'order' => ['id' => $result['order']->id, 'tracking_number' => $result['order']->tracking_number, 'total' => (float) $result['order']->total_amount, 'currency' => 'NGN'],
+            'authorization_url' => $result['authorization_url'],
+            'reference' => $result['reference'],
+        ], 'Order placed. Taking you to payment.', 201);
+    }
+
+    /** Paperback sales for the author: each book, and month by month. */
+    public function report(Request $request): JsonResponse
+    {
+        if ($closed = $this->closed($request)) {
+            return $closed;
+        }
+        $editions = PrintEdition::with('book:id,title')->where('user_id', $request->user()->id)->get();
+        $items = \App\Models\OrderItem::whereIn('print_edition_id', $editions->pluck('id'))
+            ->whereHas('order', fn ($q) => $q->whereNull('print_kind')->where(fn ($w) => $w->whereIn('status', ['paid', 'processing', 'completed'])->orWhereNotNull('refunded_at')))
+            ->with('order:id,status,paid_at,created_at,refunded_at')->get();
+
+        $sum = function ($rows) {
+            $live = $rows->filter(fn ($i) => $i->order->status !== 'cancelled');
+
+            return [
+                'orders' => $live->pluck('order_id')->unique()->count(),
+                'copies' => (int) $live->sum('quantity'),
+                'delivered' => (int) $live->filter(fn ($i) => $i->order->status === 'completed')->sum('quantity'),
+                'on_the_way' => (int) $live->filter(fn ($i) => $i->order->status !== 'completed')->sum('quantity'),
+                'refunded' => (int) $rows->filter(fn ($i) => $i->order->status === 'cancelled')->sum('quantity'),
+                'sales' => round((float) $live->sum('total_price'), 2),
+                'earned' => round((float) $live->filter(fn ($i) => $i->order->status === 'completed')->sum('author_payout_amount'), 2),
+                'pending' => round((float) $live->filter(fn ($i) => $i->order->status !== 'completed')->sum('author_payout_amount'), 2),
+                'via_affiliates' => (int) $live->whereNotNull('affiliate_user_id')->sum('quantity'),
+                'with_discount' => (int) $live->filter(fn ($i) => $i->discount_amount > 0)->sum('quantity'),
+            ];
+        };
+
+        return $this->success([
+            'totals' => $sum($items),
+            'books' => $editions->map(fn ($e) => ['edition_id' => $e->id, 'title' => $e->book?->title, 'status' => $e->status] + $sum($items->where('print_edition_id', $e->id)))->values(),
+            'months' => $items->groupBy(fn ($i) => ($i->order->paid_at ?? $i->order->created_at)->format('Y-m'))->sortKeysDesc()->take(12)
+                ->map(fn ($rows, $month) => ['month' => $month] + $sum($rows))->values(),
+        ]);
     }
 
     public static function validIsbn(string $isbn): bool
@@ -394,6 +695,11 @@ class AuthorPrintController extends Controller
             'price' => $e->price !== null ? (float) $e->price : null,
             'split' => $configured && $e->pages && $e->price !== null ? $this->pricing->split($e->pages, (float) $e->price) : null,
             'isbn' => $e->isbn,
+            'isbn_source' => $e->isbn_source,
+            'release_at' => $e->release_at?->toIso8601String(),
+            'preorder' => $e->isPreorder(),
+            'affiliate_percent' => (int) $e->affiliate_percent,
+            'can_order_copies' => $e->interiorPassed() && $e->coverPassed(),
             'next_step' => $e->status === PrintEdition::LIVE ? null : $this->missing($e),
             'published_at' => $e->published_at?->toIso8601String(),
         ];
